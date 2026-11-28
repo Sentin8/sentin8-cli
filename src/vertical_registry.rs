@@ -122,12 +122,22 @@ pub struct RegistryValkeyAcl {
 #[derive(Debug, Serialize, Deserialize)]
 pub struct RegistryService {
     pub service_type: String,
+    /// The repo directory this entry was loaded from - stamped at load time
+    /// from the fragment's OWN directory (never from a merged aggregate, whose
+    /// parent is a temp dir). `resolve_binary_path` probes it first, which is
+    /// what lets a repo-scoped `make enroll` find
+    /// `{repo}/target/<profile>/<binary>` without an exported prefix.
+    /// Omitted from serialization when empty so legacy aggregate files stay
+    /// byte-stable.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub source_dir: String,
     /// Executable name for `--print-registration` + captain catalog spawn.
     /// Defaults to `service_type` (REG-7: binary == service_type in 47/47
     /// services platform-wide - set only as an override, e.g. a `-worker`
     /// suffix split or an explicit path). The CLI resolves it via
-    /// `resolve_binary_path` (SENTIN8_CAPTAIN_BINARY_PREFIX dirs →
-    /// `{vertical}/target/release/` → `{vertical}/`).
+    /// `resolve_binary_path` (the entry's own repo dir →
+    /// `SENTIN8_CAPTAIN_BINARY_PREFIX` dirs → `{root}/target/<profile>/` →
+    /// `{root}/<binary>`).
     #[serde(default = "default_binary_from_service_type")]
     pub binary: String,
     /// Subdomain label for this service's hostname (e.g. `func` for
@@ -591,7 +601,9 @@ pub async fn init_vertical(path: &str) -> anyhow::Result<()> {
         println!("  [binary] {binary}");
 
         // 1. Create PG roles before SQL.
-        let pg_roles_json = run_print_registration(binary, "pg_roles", &vertical_root).await?;
+        let pg_roles_json =
+            run_print_registration(&svc.service_type, Some(svc), "pg_roles", &vertical_root)
+                .await?;
         if let Some(roles) = pg_roles_json.as_ref().and_then(|v| v.as_array()) {
             for role_entry in roles {
                 if let Some(obj) = role_entry.as_object() {
@@ -642,7 +654,8 @@ pub async fn init_vertical(path: &str) -> anyhow::Result<()> {
         }
 
         // 2. Apply embedded SQL migrations (tracked in vertical_migrations).
-        let sql_json = run_print_registration(binary, "sql", &vertical_root).await?;
+        let sql_json =
+            run_print_registration(&svc.service_type, Some(svc), "sql", &vertical_root).await?;
         if let Some(migrations) = sql_json {
             let applied = apply_sql_migrations(
                 &pool,
@@ -730,9 +743,12 @@ pub async fn init_vertical(path: &str) -> anyhow::Result<()> {
         if svc.binary.is_empty() {
             continue;
         }
-        let policies_json = run_print_registration(&svc.binary, "policies", &vertical_root).await?;
+        let policies_json =
+            run_print_registration(&svc.service_type, Some(svc), "policies", &vertical_root)
+                .await?;
         let relations_json =
-            run_print_registration(&svc.binary, "relations", &vertical_root).await?;
+            run_print_registration(&svc.service_type, Some(svc), "relations", &vertical_root)
+                .await?;
         upsert_registration_policies(
             &pool,
             &svc.service_type,
@@ -741,8 +757,13 @@ pub async fn init_vertical(path: &str) -> anyhow::Result<()> {
             !is_platform,
         )
         .await?;
-        let triggers_json =
-            run_print_registration(&svc.binary, "event_triggers", &vertical_root).await?;
+        let triggers_json = run_print_registration(
+            &svc.service_type,
+            Some(svc),
+            "event_triggers",
+            &vertical_root,
+        )
+        .await?;
         if is_platform {
             upsert_registration_event_triggers(&pool, &svc.service_type, triggers_json.as_ref())
                 .await?;
@@ -751,7 +772,8 @@ pub async fn init_vertical(path: &str) -> anyhow::Result<()> {
         // `cron.schedules` on the PLATFORM DB (cron serves the whole
         // fleet) regardless of which vertical declares them.
         let schedules_json =
-            run_print_registration(&svc.binary, "schedules", &vertical_root).await?;
+            run_print_registration(&svc.service_type, Some(svc), "schedules", &vertical_root)
+                .await?;
         upsert_registration_schedules(
             &platform_pool,
             &svc.service_type,
@@ -804,9 +826,27 @@ fn load_registry_path(path: &str) -> anyhow::Result<VerticalRegistry> {
     // (The `source_dir` field is skip-serialized when empty, so legacy
     // aggregates stay byte-stable.)
     let stamp = |mut reg: VerticalRegistry, source: &std::path::Path| {
-        let dir = source.to_string_lossy().to_string();
+        // Absolute, so the stamp survives serialization into the merged
+        // aggregate and stays correct regardless of the reader's CWD.
+        let dir = source
+            .canonicalize()
+            .unwrap_or_else(|_| {
+                std::path::absolute(source).unwrap_or_else(|_| source.to_path_buf())
+            })
+            .to_string_lossy()
+            .to_string();
         for app in reg.apps.iter_mut() {
             app.source_dir = dir.clone();
+        }
+        // Services carry the same origin stamp: composable enrollment merges
+        // fragments into a temp aggregate, so without this the enroll pass
+        // resolves binaries against the TEMP directory and every service
+        // falls through to the prefix chain (a repo-scoped `make enroll` does
+        // not export one). The fragment's real directory is the answer.
+        for svc in reg.services.iter_mut() {
+            if svc.source_dir.is_empty() {
+                svc.source_dir = dir.clone();
+            }
         }
         reg
     };
@@ -1161,13 +1201,22 @@ pub async fn register(path: &str) -> anyhow::Result<()> {
         println!("  Self-describing: {binary} --print-registration");
 
         // a. Get service info.
-        let service_json = match run_print_registration(binary, "service", &vertical_root).await? {
-            Some(j) => j,
-            None => {
-                println!("    (no --print-registration support, falling back to registry JSON)");
-                continue;
-            }
-        };
+        let service_json =
+            match run_print_registration(&svc.service_type, Some(svc), "service", &vertical_root)
+                .await?
+            {
+                Some(j) => j,
+                None => {
+                    // The probe already explained why (the binary is not built on
+                    // this host, naming the path it probed). Say so, and say what
+                    // happens next - never imply the service lacks support.
+                    println!(
+                        "    {} is not built on this host; keeping its registry-JSON definition",
+                        svc.service_type
+                    );
+                    continue;
+                }
+            };
 
         // a2. Create the service's PostgreSQL role(s) BEFORE applying SQL
         // migrations. Service init.sql grant blocks are guarded with
@@ -1176,7 +1225,8 @@ pub async fn register(path: &str) -> anyhow::Result<()> {
         // crash-loops on startup with "permission denied" (incident
         // 2026-08-28: sentin8-auth on signing_keys).
         let pg_roles_json_early =
-            run_print_registration(binary, "pg_roles", &vertical_root).await?;
+            run_print_registration(&svc.service_type, Some(svc), "pg_roles", &vertical_root)
+                .await?;
         if let Some(roles) = pg_roles_json_early.as_ref().and_then(|v| v.as_array()) {
             for role_entry in roles {
                 if let Some(obj) = role_entry.as_object() {
@@ -1297,37 +1347,57 @@ pub async fn register(path: &str) -> anyhow::Result<()> {
         // the role does not exist yet).
 
         // c. Get admin_ui.
-        let admin_ui_json = run_print_registration(binary, "admin_ui", &vertical_root).await?;
+        let admin_ui_json =
+            run_print_registration(&svc.service_type, Some(svc), "admin_ui", &vertical_root)
+                .await?;
 
         // d. Get admin_scopes.
         let admin_scopes_json =
-            run_print_registration(binary, "admin_scopes", &vertical_root).await?;
+            run_print_registration(&svc.service_type, Some(svc), "admin_scopes", &vertical_root)
+                .await?;
 
         // e. Get error_codes.
         let error_codes_json =
-            run_print_registration(binary, "error_codes", &vertical_root).await?;
+            run_print_registration(&svc.service_type, Some(svc), "error_codes", &vertical_root)
+                .await?;
 
         // f. Get consent.
-        let consent_json = run_print_registration(binary, "consent", &vertical_root).await?;
+        let consent_json =
+            run_print_registration(&svc.service_type, Some(svc), "consent", &vertical_root).await?;
 
         // f2. Get audit_findings (SELFREG-16).
-        let audit_findings_json =
-            run_print_registration(binary, "audit_findings", &vertical_root).await?;
+        let audit_findings_json = run_print_registration(
+            &svc.service_type,
+            Some(svc),
+            "audit_findings",
+            &vertical_root,
+        )
+        .await?;
 
         // f3. Get service_actions (SELFREG-17).
-        let service_actions_json =
-            run_print_registration(binary, "service_actions", &vertical_root).await?;
+        let service_actions_json = run_print_registration(
+            &svc.service_type,
+            Some(svc),
+            "service_actions",
+            &vertical_root,
+        )
+        .await?;
 
         // f3a. Get M2M DCR scope grants (self-registration §3.11).
-        let m2m_grants_json = run_print_registration(binary, "m2m_grants", &vertical_root).await?;
+        let m2m_grants_json =
+            run_print_registration(&svc.service_type, Some(svc), "m2m_grants", &vertical_root)
+                .await?;
 
         // f4. Get openapi spec and derive CLI commands from it (SELFREG-18).
-        let openapi_json = run_print_registration(binary, "openapi", &vertical_root).await?;
+        let openapi_json =
+            run_print_registration(&svc.service_type, Some(svc), "openapi", &vertical_root).await?;
 
         // f5. Get pg_roles (the certificate-identity bindings: the role's
         // database + scope provenance; the TLS identity row itself is
         // written at role creation in step a2, group DESIGN.md §3.2).
-        let pg_roles_json = run_print_registration(binary, "pg_roles", &vertical_root).await?;
+        let pg_roles_json =
+            run_print_registration(&svc.service_type, Some(svc), "pg_roles", &vertical_root)
+                .await?;
         if let Some(roles) = pg_roles_json.as_ref().and_then(|v| v.as_array()) {
             for role_entry in roles {
                 if let Some(obj) = role_entry.as_object() {
@@ -1432,6 +1502,42 @@ pub async fn register(path: &str) -> anyhow::Result<()> {
         println!("  Self-described {self_described} services via --print-registration");
     }
 
+    // Invariant backstop: a service whose binary RESOLVES on this host must
+    // contribute at least its `service` section. Per-section strictness above
+    // already makes every unrunnable case fatal, so today this cannot fire -
+    // it exists to keep it that way. If a future change reintroduces a lenient
+    // skip for a resolvable binary, enrollment fails here instead of reporting
+    // success while provisioning nothing.
+    let mut silent: Vec<&str> = registry
+        .services
+        .iter()
+        .filter(|s| !s.binary.is_empty())
+        .filter(|s| !self_described_types.contains(&s.service_type))
+        .filter(|s| {
+            // Only entries whose binary actually resolves on this host are
+            // required to self-describe; a repo that was never built keeps its
+            // registry-JSON definition (the probe said so explicitly).
+            resolve_binary_path(&s.binary, Some(s), &vertical_root)
+                .map(|p| p.is_file())
+                .unwrap_or(false)
+        })
+        .map(|s| s.service_type.as_str())
+        .collect();
+    silent.sort_unstable();
+    if !silent.is_empty() {
+        anyhow::bail!(
+            "self-description incomplete: {} resolved its binary but described no sections \
+             ({}) - enrollment would register the service with nothing. Fix the service's \
+             --print-registration handler, or remove the binary from the fragment.",
+            if silent.len() == 1 {
+                silent[0].to_string()
+            } else {
+                format!("{} services", silent.len())
+            },
+            silent.join(", ")
+        );
+    }
+
     // Phase 1.5 - SQL migration CONVERGENCE pass (the same "registry order
     // is not a dependency order" lesson the grant and policy phase-2 passes
     // encode, applied to migrations): all roles exist (created in step a2),
@@ -1451,7 +1557,8 @@ pub async fn register(path: &str) -> anyhow::Result<()> {
         if !self_described_types.contains(&svc.service_type) {
             continue;
         }
-        let Some(sql_json) = run_print_registration(&svc.binary, "sql", &vertical_root).await?
+        let Some(sql_json) =
+            run_print_registration(&svc.service_type, Some(svc), "sql", &vertical_root).await?
         else {
             continue;
         };
@@ -1533,9 +1640,10 @@ pub async fn register(path: &str) -> anyhow::Result<()> {
             if !self_described_types.contains(&svc.service_type) {
                 continue;
             }
-            let Some(roles) = run_print_registration(&svc.binary, "pg_roles", &vertical_root)
-                .await?
-                .and_then(|v| v.as_array().cloned())
+            let Some(roles) =
+                run_print_registration(&svc.service_type, Some(svc), "pg_roles", &vertical_root)
+                    .await?
+                    .and_then(|v| v.as_array().cloned())
             else {
                 continue;
             };
@@ -1616,9 +1724,9 @@ pub async fn register(path: &str) -> anyhow::Result<()> {
                             if first.is_empty() { "(unset)" } else { &first }
                         );
                     }
-                    Err(e) => eprintln!(
-                        "    WARNING: search_path convergence for '{role}' failed: {e}"
-                    ),
+                    Err(e) => {
+                        eprintln!("    WARNING: search_path convergence for '{role}' failed: {e}")
+                    }
                 }
             }
         }
@@ -1668,8 +1776,9 @@ pub async fn register(path: &str) -> anyhow::Result<()> {
         if !self_described_types.contains(&svc.service_type) {
             continue;
         }
-        let binary = svc.binary.as_str();
-        let pg_roles_json = run_print_registration(binary, "pg_roles", &vertical_root).await?;
+        let pg_roles_json =
+            run_print_registration(&svc.service_type, Some(svc), "pg_roles", &vertical_root)
+                .await?;
         let Some(roles) = pg_roles_json.as_ref().and_then(|v| v.as_array()) else {
             continue;
         };
@@ -1737,9 +1846,12 @@ pub async fn register(path: &str) -> anyhow::Result<()> {
         if !self_described_types.contains(&svc.service_type) {
             continue;
         }
-        let binary = svc.binary.as_str();
-        let policies_json = run_print_registration(binary, "policies", &vertical_root).await?;
-        let relations_json = run_print_registration(binary, "relations", &vertical_root).await?;
+        let policies_json =
+            run_print_registration(&svc.service_type, Some(svc), "policies", &vertical_root)
+                .await?;
+        let relations_json =
+            run_print_registration(&svc.service_type, Some(svc), "relations", &vertical_root)
+                .await?;
         upsert_registration_policies(
             &pool,
             &svc.service_type,
@@ -1762,13 +1874,20 @@ pub async fn register(path: &str) -> anyhow::Result<()> {
         }
         // Seed declarative event triggers here too - enroll-only runs used
         // to drop them (init seeded them, enroll did not).
-        let triggers_json =
-            run_print_registration(binary, "event_triggers", &vertical_root).await?;
+        let triggers_json = run_print_registration(
+            &svc.service_type,
+            Some(svc),
+            "event_triggers",
+            &vertical_root,
+        )
+        .await?;
         upsert_registration_event_triggers(&pool, &svc.service_type, triggers_json.as_ref())
             .await?;
         // Declarative schedules (SDD §2.4) - same coverage rule as the
         // triggers: enroll-only runs provision them too.
-        let schedules_json = run_print_registration(binary, "schedules", &vertical_root).await?;
+        let schedules_json =
+            run_print_registration(&svc.service_type, Some(svc), "schedules", &vertical_root)
+                .await?;
         upsert_registration_schedules(
             &pool,
             &svc.service_type,
@@ -2318,11 +2437,17 @@ async fn replicate_registry_to_substrate(
     platform_pool: &sqlx::PgPool,
     vertical_pool: &sqlx::PgPool,
 ) -> anyhow::Result<()> {
-    let rows: Vec<(String, String, String, String, Option<serde_json::Value>, String)> =
-        sqlx::query_as(
-            r#"SELECT vertical, service_type, subdomain, health_path, admin_ui, exposure
+    let rows: Vec<(
+        String,
+        String,
+        String,
+        String,
+        Option<serde_json::Value>,
+        String,
+    )> = sqlx::query_as(
+        r#"SELECT vertical, service_type, subdomain, health_path, admin_ui, exposure
                  FROM sys.vertical_services"#,
-        )
+    )
     .fetch_all(platform_pool)
     .await
     .map_err(|e| anyhow::anyhow!("registry replica read: {e}"))?;
@@ -2859,18 +2984,29 @@ async fn merge_into_captain(registry: &VerticalRegistry, registry_path: &str) {
             if binary_rel.is_empty() {
                 return None;
             }
-            let binary_abs = resolve_binary_path(binary_rel, &vertical_root).or_else(|| {
-                if binary_rel == svc.service_type.as_str() {
-                    let dash = svc.service_type.replace(':', "-");
-                    resolve_binary_path(&dash, &vertical_root)
-                } else {
-                    None
-                }
-            })?;
+            // The entry's own repo dir is the primary anchor, so a merged
+            // aggregate still finds each service's `target/<profile>`.
+            let binary_abs =
+                resolve_binary_path(binary_rel, Some(svc), &vertical_root).or_else(|| {
+                    // The dash form is the crate's `--bin` name. Try it when
+                    // the declared name is the colon identity OR when it was
+                    // defaulted (serde leaves `binary` empty until
+                    // `load_registry` normalizes it, and nothing on disk is
+                    // ever named with a colon).
+                    let defaulted = binary_rel == svc.service_type.as_str();
+                    if defaulted {
+                        let dash = svc.service_type.replace(':', "-");
+                        resolve_binary_path(&dash, Some(svc), &vertical_root)
+                    } else {
+                        None
+                    }
+                })?;
             if !binary_abs.exists() {
                 eprintln!(
-                    "  WARNING: binary not found for {} - skipping catalog merge",
-                    svc.service_type
+                    "  WARNING: binary '{binary_rel}' not built for {} (probed {}); \
+                     skipping catalog merge until the repo is built",
+                    svc.service_type,
+                    binary_abs.display()
                 );
                 return None;
             }
@@ -3265,39 +3401,67 @@ async fn register_apps_from_dir(
 }
 
 /// Run a service binary with `--print-registration --section=<section>` and
-/// return the parsed JSON output (SELFREG-8/9). Returns None if the binary
-/// doesn't exist or doesn't support `--print-registration` (timeout or
-/// non-JSON output - a worker that started a server instead). A non-zero
-/// exit is a HARD error (operator decision 2026-09-10, REG-15): a binary
-/// that crashes under the flag is a broken service definition - enroll must
-/// fail loudly, not silently degrade to the registry-JSON fallback. Every
-/// service that appears in a registry must carry its own
-/// `--print-registration` handler (captain included - REG-15).
+/// return the parsed JSON output (SELFREG-8/9).
 ///
-/// `binary_path` may be a bare name (e.g. `sentin8-auth`) or a relative path
-/// (e.g. `target/release/sentin8-auth`). Bare names are resolved against
-/// `target/release` under `vertical_root`, or against
-/// `SENTIN8_CAPTAIN_BINARY_PREFIX` (colon-separated dirs) if set.
+/// Three outcomes, and only two of them are non-fatal:
+///
+/// | Outcome | Meaning |
+/// |---|---|
+/// | `Ok(Some(json))` | the binary answered; `[]` means "declares nothing" |
+/// | `Ok(None)` | the declared binary is not built on this host - the legacy registry-JSON row still covers the service |
+/// | `Err` | the binary resolved but did not answer correctly |
+///
+/// `Err` covers a non-zero exit (a binary that crashes under the flag is a
+/// broken service definition - operator decision 2026-09-10, REG-15), a
+/// timeout, non-JSON output, and empty stdout. It covers a timeout and empty
+/// stdout because the shell's printer always emits JSON - a section the
+/// service does not populate serializes to `[]` - so zero bytes can only mean
+/// the binary never ran the flag. Message the caller's `service` in the error:
+/// an operator must never have to guess which entry broke enrollment.
+///
+/// `svc` is the registry entry whose `source_dir` (the fragment's own repo) is
+/// the authoritative binary location; `vertical_root` is the enrollment path's
+/// directory, used only for the legacy layout.
 async fn run_print_registration(
-    binary_path: &str,
+    service: &str,
+    svc: Option<&RegistryService>,
     section: &str,
     vertical_root: &std::path::Path,
 ) -> anyhow::Result<Option<serde_json::Value>> {
-    // Resolve the binary: if it's already a path that exists, use it directly.
-    // Otherwise, try bare-name resolution against target/release and the prefix.
-    let abs_path = resolve_binary_path(binary_path, vertical_root);
-    let abs_path = match abs_path {
-        Some(p) if p.exists() => p,
-        _ => return Ok(None),
-    };
+    let binary_path = svc.map(|s| s.binary.as_str()).unwrap_or_default();
+    if binary_path.is_empty() {
+        return Ok(None);
+    }
 
-    // Use a timeout - some binaries (e.g. workers) may not support
-    // --print-registration and will start the server instead of exiting.
-    // The child inherits the CLI's env, which dotenvy populated - the
-    // `{SERVICE}_PORT` vars it requires are only in .env (incident
-    // 2026-09-22: without them the probe panicked → stderr → JSON check
-    // failed → every service fell back to the legacy registry JSON and
-    // skipped self-description entirely).
+    // Resolve the binary: an explicit path is used as-is, a bare name is
+    // probed through the entry's own repo dir, the exported prefix chain, and
+    // then the enrollment root.
+    let Some(abs_path) = resolve_binary_path(binary_path, svc, vertical_root) else {
+        anyhow::bail!("{service}: no binary path resolvable for '{binary_path}'");
+    };
+    if !abs_path.exists() {
+        // Not built on this host. Legitimate and non-fatal: the service keeps
+        // its registry-JSON definition, and the operator sees where the binary
+        // was expected (the fragment's own repo) instead of a misleading
+        // "no support" message.
+        let where_built = svc
+            .map(|s| s.source_dir.as_str())
+            .filter(|d| !d.is_empty())
+            .map(|d| format!("{d}/target/<profile>"))
+            .unwrap_or_else(|| abs_path.display().to_string());
+        eprintln!(
+            "    {service}: binary '{binary_path}' is not built (expected under {where_built}); \
+             keeping the registry-JSON definition and skipping its {section} sections"
+        );
+        return Ok(None);
+    }
+
+    // Use a timeout - a binary that ignored the flag would start its server
+    // and never exit. The child inherits the CLI's env, which dotenvy
+    // populated - the `{SERVICE}_PORT` vars it requires are only in .env
+    // (incident 2026-09-22: without them the probe panicked, stderr went to
+    // the JSON check, and every service fell back to the legacy registry
+    // JSON). The timeout is fatal now, not a skip: see the note below.
     let output = tokio::time::timeout(
         std::time::Duration::from_secs(5),
         tokio::process::Command::new(&abs_path)
@@ -3313,13 +3477,21 @@ async fn run_print_registration(
         Ok(Ok(o)) => o,
         Ok(Err(e)) => {
             return Err(anyhow::anyhow!(
-                "run {binary_path} --print-registration: {e}"
+                "{service}: running {} --print-registration --section={section}: {e}",
+                abs_path.display()
             ))
         }
         Err(_) => {
-            // Timed out - binary doesn't support --print-registration (started server instead).
-            eprintln!("  WARNING: {binary_path} did not respond to --print-registration within 5s - skipping");
-            return Ok(None);
+            // The timeout exists because a binary that ignored the flag would
+            // have started a server and never exited. Treating that as a skip
+            // is what let enrollment report success while provisioning
+            // nothing, so it is fatal: a resolvable binary MUST honour the
+            // flag.
+            return Err(anyhow::anyhow!(
+                "{service}: {} did not answer --print-registration --section={section} within 5s \
+                 (the binary ignored the flag and started its server, or hung at startup)",
+                abs_path.display()
+            ));
         }
     };
 
@@ -3331,24 +3503,36 @@ async fn run_print_registration(
         // self-describe.
         let stderr = String::from_utf8_lossy(&output.stderr);
         return Err(anyhow::anyhow!(
-            "{binary_path} --print-registration failed: {stderr}"
+            "{service}: {} --print-registration --section={section} failed: {stderr}",
+            abs_path.display()
         ));
     }
 
     let stdout = String::from_utf8_lossy(&output.stdout);
     if stdout.trim().is_empty() {
-        return Ok(None);
+        // Fatal, not a skip: the shell's printer always emits JSON for every
+        // section (a section the service does not populate serializes to
+        // `[]`), so zero bytes means the binary accepted the flag but never
+        // reached the printer - a service definition defect, not a service
+        // that declares nothing.
+        return Err(anyhow::anyhow!(
+            "{service}: {} --print-registration --section={section} wrote no output \
+             (a section with no entries must serialize to [])",
+            abs_path.display()
+        ));
     }
 
     // Verify the output is valid JSON (not log lines from a server that
     // ignored the flag).
     let json: serde_json::Value = match serde_json::from_str(stdout.trim()) {
         Ok(v) => v,
-        Err(_) => {
-            eprintln!(
-                "  WARNING: {binary_path} --print-registration output is not valid JSON - skipping"
-            );
-            return Ok(None);
+        Err(e) => {
+            let head: String = stdout.trim().chars().take(120).collect();
+            return Err(anyhow::anyhow!(
+                "{service}: {} --print-registration --section={section} is not valid JSON ({e}); \
+                 first bytes: {head}",
+                abs_path.display()
+            ));
         }
     };
 
@@ -3357,54 +3541,105 @@ async fn run_print_registration(
 
 /// Resolve a binary name/path to an absolute path.
 ///
-/// - If `binary` contains a path separator or is already absolute, join it
-///   to `vertical_root` (legacy `target/release/sentin8-auth` style).
-/// - Otherwise (bare name like `sentin8-auth`), try:
-///   1. `SENTIN8_CAPTAIN_BINARY_PREFIX` dirs (colon-separated, e.g. `/usr/bin`).
-///   2. `vertical_root/target/release/<binary>` (dev build output).
-///   3. `vertical_root/<binary>` (last resort).
+/// - An explicit path (`target/release/sentin8-auth`, or a dotted relative
+///   form) joins the entry's own repo dir, else `vertical_root`.
+/// - A bare name (`sentin8-auth`) is probed in this order:
+///   1. the entry's OWN repo dir (`RegistryService::source_dir`) - the
+///      authoritative answer, and the only one that works when enrollment ran
+///      against a merged aggregate in a temp dir;
+///   2. `SENTIN8_CAPTAIN_BINARY_PREFIX` dirs (colon-separated);
+///   3. `root/target/<active profile>/<binary>`;
+///   4. `root/<binary>` (last resort, returned even when absent so the caller
+///      can report the exact path it tried).
+///
+/// A colon identity (`bank8:ledger`, the value a fragment inherits when it
+/// omits `binary`) is probed under its DASH on-disk name as well: no file is
+/// ever named with a colon.
+///
+/// `svc` is the registry entry; `vertical_root` is the enrollment path's
+/// directory. Both are needed: the first is where the service actually lives,
+/// the second is the legacy layout anchor.
 fn resolve_binary_path(
     binary: &str,
+    svc: Option<&RegistryService>,
     vertical_root: &std::path::Path,
 ) -> Option<std::path::PathBuf> {
-    // If it looks like a path (contains `/` or is absolute), join to vertical_root.
-    if binary.contains('/') || binary.starts_with('.') {
-        return Some(vertical_root.join(binary));
-    }
+    let source_dir = svc
+        .map(|s| s.source_dir.as_str())
+        .filter(|d| !d.is_empty())
+        .map(std::path::Path::new);
 
-    // Bare name - try SENTIN8_CAPTAIN_BINARY_PREFIX dirs.
-    if let Ok(prefixes) = std::env::var("SENTIN8_CAPTAIN_BINARY_PREFIX") {
-        for dir in prefixes.split(':') {
-            let candidate = std::path::Path::new(dir).join(binary);
+    // A declared path joins the entry's own repo dir first - a fragment that
+    // says `target/release/foo` means ITS target dir, not the temp aggregate's.
+    if binary.contains('/') || binary.starts_with('.') {
+        if let Some(dir) = source_dir {
+            let candidate = dir.join(binary);
             if candidate.is_file() {
                 return Some(candidate);
             }
         }
+        return Some(vertical_root.join(binary));
     }
 
-    // Fall back to the ACTIVE build profile's output under the vertical root.
-    //
-    // This used to be hardcoded to `target/release` and labelled "dev build
-    // output", which is exactly backwards: a debug fleet (`make start`) got
-    // entries resolved to a leftover `target/release` binary from some earlier
-    // `make start-release`, so that service alone ran a different profile than
-    // the rest of the fleet. Honour SENTIN8_BUILD_PROFILE the same way the
-    // Makefile sets it, and only then probe the other profile as a last
-    // resort.
+    // The active build profile decides which target dir is authoritative. A
+    // debug fleet must not resolve a stale release binary (and vice versa).
     let build_profile = std::env::var("SENTIN8_BUILD_PROFILE").unwrap_or_else(|_| "debug".into());
     let profiles: [&str; 2] = if build_profile == "release" {
         ["release", "debug"]
     } else {
         ["debug", "release"]
     };
-    for profile in profiles {
-        let candidate = vertical_root.join("target").join(profile).join(binary);
-        if candidate.is_file() {
-            return Some(candidate);
+
+    // The on-disk name is the DASH form of a colon identity: a fragment that
+    // omits `binary` inherits the service_type (`bank8:ledger`), and no file is
+    // ever named with a colon. Probe both names at every location, dash first
+    // when the two differ, so the defaulted case cannot miss a built binary.
+    let dash = binary.replace(':', "-");
+    let mut names: Vec<&str> = Vec::with_capacity(2);
+    if dash != binary {
+        names.push(&dash);
+    }
+    names.push(binary);
+
+    // 1. The entry's own repo dir - authoritative.
+    if let Some(dir) = source_dir {
+        for name in &names {
+            for profile in profiles {
+                let candidate = dir.join("target").join(profile).join(name);
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
+        for name in &names {
+            let candidate = dir.join(name);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
         }
     }
 
-    // Last resort: vertical_root/<binary>.
+    // 2. The exported prefix chain.
+    if let Ok(prefixes) = std::env::var("SENTIN8_CAPTAIN_BINARY_PREFIX") {
+        for name in &names {
+            for dir in prefixes.split(':') {
+                let candidate = std::path::Path::new(dir).join(name);
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
+    }
+
+    // 3. The enrollment path's own target dirs, then 4. its root.
+    for name in &names {
+        for profile in profiles {
+            let candidate = vertical_root.join("target").join(profile).join(name);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
     Some(vertical_root.join(binary))
 }
 
@@ -4287,11 +4522,10 @@ async fn register_service_from_registration(
             // lost on a dev rig; a deployment that genuinely needs a public
             // `auth.ops.sys` is the case §4.1(f)'s second-root work exists
             // for, and it must land BEFORE this line flips.
-            let mut hosts: Vec<(String, sentin8::auth::workload_registry::Exposure)> =
-                vec![(
-                    cfg.platform_domain(&label),
-                    sentin8::auth::workload_registry::Exposure::Internal,
-                )];
+            let mut hosts: Vec<(String, sentin8::auth::workload_registry::Exposure)> = vec![(
+                cfg.platform_domain(&label),
+                sentin8::auth::workload_registry::Exposure::Internal,
+            )];
             // Tenant plane hostnames live in the registry's own env/org
             // tables; enroll already opened this pool.
             //
@@ -4325,10 +4559,8 @@ async fn register_service_from_registration(
                 }
             }
             let owner = format!("service:{service_type}");
-            match sentin8::auth::workload_registry::publish_exposure(
-                &valkey_url, &owner, &hosts,
-            )
-            .await
+            match sentin8::auth::workload_registry::publish_exposure(&valkey_url, &owner, &hosts)
+                .await
             {
                 Ok(()) => {
                     if exposure.eq_ignore_ascii_case("external") {
@@ -4884,4 +5116,96 @@ pub(crate) async fn seed_telemetry_property(
         slug = decl.slug
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod binary_resolution_tests {
+    //! Regression coverage for the enrollment binary resolver.
+    //!
+    //! Composable enrollment merges fragments into a temp aggregate, so the
+    //! enrollment path's directory is NOT any service's repo. These tests pin
+    //! the two properties that failure depends on: the entry's own
+    //! `source_dir` is probed first, and a colon identity is probed under its
+    //! dash on-disk name.
+
+    use super::{resolve_binary_path, RegistryService};
+
+    fn entry(service_type: &str, binary: &str, source_dir: &std::path::Path) -> RegistryService {
+        RegistryService {
+            service_type: service_type.to_string(),
+            source_dir: source_dir.to_string_lossy().to_string(),
+            binary: binary.to_string(),
+            subdomain: String::new(),
+            health_path: None,
+            exposure: String::new(),
+            start_priority: 0,
+            use_http_health: None,
+            fixed_port: None,
+            health_port: None,
+            upgrade_stop_first: false,
+            extra_env: std::collections::HashMap::new(),
+            policies: Vec::new(),
+            relations: Vec::new(),
+            telemetry_property: None,
+        }
+    }
+
+    #[test]
+    fn resolves_the_entrys_own_repo_not_the_aggregate_dir() {
+        // A temp "repo" with a built binary; an unrelated vertical_root that
+        // mimics the merged aggregate's /tmp parent.
+        let repo = std::env::temp_dir().join(format!("vr-repo-{}", uuid_like()));
+        let aggregate = std::env::temp_dir().join(format!("vr-agg-{}", uuid_like()));
+        std::fs::create_dir_all(repo.join("target/debug")).unwrap();
+        std::fs::create_dir_all(&aggregate).unwrap();
+        std::fs::write(repo.join("target/debug/svc-x"), b"#!/bin/sh\n").unwrap();
+
+        let svc = entry("vertical:svc", "svc-x", &repo);
+        let resolved = resolve_binary_path("svc-x", Some(&svc), &aggregate).unwrap();
+        assert_eq!(
+            resolved,
+            repo.join("target/debug/svc-x"),
+            "the entry's own repo must win over the aggregate's parent"
+        );
+        let _ = std::fs::remove_dir_all(&repo);
+        let _ = std::fs::remove_dir_all(&aggregate);
+    }
+
+    #[test]
+    fn resolves_a_colon_identity_under_its_dash_name() {
+        // A fragment that omits `binary` inherits the colon service_type;
+        // no file is ever named with a colon, so the dash form must resolve.
+        let repo = std::env::temp_dir().join(format!("vr-repo-{}", uuid_like()));
+        std::fs::create_dir_all(repo.join("target/debug")).unwrap();
+        std::fs::write(repo.join("target/debug/bank8-ledger"), b"#!/bin/sh\n").unwrap();
+
+        let svc = entry("bank8:ledger", "bank8:ledger", &repo);
+        let resolved = resolve_binary_path("bank8:ledger", Some(&svc), &repo).unwrap();
+        assert_eq!(resolved, repo.join("target/debug/bank8-ledger"));
+        let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn an_unbuilt_binary_still_reports_a_path_to_probe() {
+        // The caller treats a non-existent path as a legitimate skip, so the
+        // resolver must never return None for a bare name - it returns the
+        // last candidate so the operator sees where the binary was expected.
+        let repo = std::env::temp_dir().join(format!("vr-repo-{}", uuid_like()));
+        std::fs::create_dir_all(&repo).unwrap();
+        let svc = entry("vertical:svc", "missing-svc", &repo);
+        let resolved = resolve_binary_path("missing-svc", Some(&svc), &repo).unwrap();
+        assert!(!resolved.exists());
+        assert!(resolved.to_string_lossy().contains("missing-svc"));
+        let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    /// A tiny unique suffix without pulling in a uuid dependency.
+    fn uuid_like() -> String {
+        use std::time::{SystemTime, UNIX_EPOCH};
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        format!("{nanos}-{}", std::process::id())
+    }
 }

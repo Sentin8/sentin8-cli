@@ -22,7 +22,10 @@ The business value it delivers:
 - **Composable enrollment.** Every service repo self-describes its
   registration surface; the CLI merges any mix of repo directories into
   the same registry tables - verticals onboard without platform code
-  changes.
+  changes. Enrollment never reports success without provisioning: a
+  service whose binary is built but cannot describe itself aborts the run
+  and names the defect, while a service that is simply not built on the
+  host keeps its declared definition and says so.
 - **Fleet control through the supervisor.** Start, stop, upgrade, place,
   status, and autoscaler approval all go through Sentin8:Captain - never
   process kills.
@@ -60,6 +63,7 @@ The business value it delivers:
 | One-time initialization | Platform SQL is applied as one converged unit (idempotent DO-blocks) - a re-run after a database-only restore heals drift instead of failing the fleet |
 | Bootstrap-if-needed | Enrolling and cold-booting automatically initialize the platform database first when it is empty (scout-gated) - the operator never runs `db bootstrap` by hand after a reset, and a bootstrapped platform makes the gate a no-op |
 | Composable enrollment | Each repo ships one `service-registration.json` + `catalog.json`; enroll merges fragments per vertical; re-running enroll converges to the same rows (idempotent) |
+| Enrollment fails fast | A service is either provisioned or the run stops with a message naming it. Only one skip is legitimate - the binary is not built on this host - and that skip is reported with the expected build location while the service keeps its declared definition. An unbuilt binary is never confused with one that cannot answer |
 | Order-independent enrollment | Enrolling any set of services in any order converges completely: migrations apply in a retry loop (a service whose migration needs a sibling's table waits one round), registration rows land after all schemas exist, and a genuinely broken migration fails loudly naming the service - never a silent partial enroll |
 | Runtime command surfaces | Service subcommands live in the registry's call table - adding a command to a service needs no CLI release |
 | Fleet status truth | Instance tables report version + build hash from the registry - an operator always sees WHICH binary is live |

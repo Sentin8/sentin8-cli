@@ -200,6 +200,31 @@ namespace.
   sections (`service`, `admin_scopes`, `policies`, `relations`,
   `m2m_grants`, `schedules`, `admin_ui`, `error_codes`, `consent`,
   `pg_roles`, `commands`).
+
+  **A probe is never silently skipped.** The probe returns one of three
+  outcomes and only the first two are non-fatal:
+
+  | Outcome | Meaning | Enrollment |
+  |---|---|---|
+  | `Some(json)` | the binary answered; `[]` means the service declares nothing | continues |
+  | `None` (binary absent) | the declared binary is not built on this host - the legacy registry-JSON row covers the service | continues, reported |
+  | error | the binary resolved but did not answer correctly (non-zero exit, timeout, non-JSON, or empty stdout) | **aborts** |
+
+  An empty stdout is fatal because the shell's printer always emits JSON -
+  a `Vec` serializes to `[]` for a section the service does not populate -
+  so zero bytes can only mean the binary never ran the flag. A service that
+  resolves its binary and then contributes no self-described section is also
+  fatal: it appears in the registry but described nothing.
+
+  **The fragment's directory is retained for binary resolution.** Composable
+  enrollment merges fragments into a temporary aggregate, so the aggregate's
+  parent is not any service's repo. `RegistryService::source_dir` is stamped
+  from the fragment's own directory at load time (mirroring
+  `RegistryApp::source_dir`) and is the FIRST candidate in
+  `resolve_binary_path`; this is what makes a repo-scoped `make enroll`
+  resolve `{repo}/target/<profile>/<binary>` without depending on an exported
+  prefix. The field is omitted from serialization when empty, so legacy
+  aggregate files stay byte-stable.
 - **Captain control channel**: UDS with kernel-proven `SO_PEERCRED` for
   same-machine control; Shield-gated HTTP for remote; `captain place`
   builds a per-machine HTTP call .
