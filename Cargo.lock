@@ -4171,7 +4171,7 @@ checksum = "8a7852d02fc848982e0c167ef163aaff9cd91dc640ba85e263cb1ce46fae51cd"
 
 [[package]]
 name = "sentin8"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "sentin8-audit",
  "sentin8-auth-client",
@@ -4191,7 +4191,7 @@ dependencies = [
  "sentin8-openapi",
  "sentin8-outbox",
  "sentin8-registration",
- "sentin8-rfw",
+ "sentin8-sdui",
  "sentin8-service-discovery",
  "sentin8-shell",
  "sentin8-shield",
@@ -4509,8 +4509,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "sentin8-rfw"
-version = "1.0.0"
+name = "sentin8-sdui"
+version = "1.0.1"
 dependencies = [
  "serde",
  "serde_json",
