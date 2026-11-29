@@ -85,7 +85,7 @@ pub struct VerticalRegistry {
     pub admin_ui: Vec<serde_json::Value>,
     /// Consent flows declared by this vertical. Each flow defines a trigger
     /// pattern (glob), the vertical service that owns the consent UI, and
-    /// the endpoints for the consent RFW (ui/approve/deny). Registered
+    /// the endpoints for the consent SDUI (ui/approve/deny). Registered
     /// during `vertical enroll` into `sentin8_consent_flows`. See
     /// `sentin8-architecture-principles.md` §4.16.
     #[serde(default)]
@@ -368,7 +368,7 @@ pub struct RegistryAuditFinding {
 /// A consent flow declared by a vertical (§4.16.2). When Sentin8:Auth's
 /// `/oauth/authorize` detects that requested scopes match a consent flow's
 /// `trigger_patterns`, it redirects to auth-ui's consent page, which
-/// fetches the RFW consent definition from the vertical service.
+/// fetches the SDUI consent definition from the vertical service.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct ConsentFlow {
     /// Unique flow ID (e.g. "fdx_data_sharing").
@@ -378,7 +378,7 @@ pub struct ConsentFlow {
     /// The vertical service type that owns the consent UI (e.g.
     /// "openfin8-ca").
     pub service_type: String,
-    /// Endpoint on the vertical service that returns the RFW consent page
+    /// Endpoint on the vertical service that returns the SDUI consent page
     /// definition (e.g. "/v1/auth/consent/ui").
     pub ui_endpoint: String,
     /// Endpoint that processes consent approval (e.g. "/v1/auth/consent/approve").
@@ -2157,7 +2157,7 @@ pub async fn register(path: &str) -> anyhow::Result<()> {
 
         // 8. Register consent flows in PostgreSQL (§4.16.2).
         // Each consent flow defines a trigger pattern, the vertical service
-        // that owns the consent UI, and the RFW endpoints.
+        // that owns the consent UI, and the SDUI endpoints.
         sqlx::query(
             r#"CREATE TABLE IF NOT EXISTS sys.consent_flows (
             vertical           TEXT NOT NULL,

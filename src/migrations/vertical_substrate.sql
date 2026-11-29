@@ -17,7 +17,7 @@
 --       substrate.rs `load_relations`/`load_principal_attrs`). Seeded from
 --       each service's `--print-registration --section=policies|relations`
 --       at init/enroll (single writer: enroll + the owning service's local
---       RFW policy-admin surface; consumers only read).
+--       SDUI policy-admin surface; consumers only read).
 --   public.sentin8_boot_policy_load
 --     - the SECURITY DEFINER boot loader (same contract as the platform
 --       copy: filters `service = $1 AND enabled` server-side; a service
