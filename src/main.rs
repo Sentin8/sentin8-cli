@@ -295,13 +295,22 @@ async fn main() -> anyhow::Result<()> {
         return registration::print(section);
     }
 
-    // Install the platform PQ crypto provider before any TLS traffic: the
-    // workspace reqwest uses rustls-tls-native-roots-no-provider and
-    // panics without a provider; the assembly merges the pure-Rust PQ
-    // verification algorithms so outbound HTTPS verifies ML-DSA chains
-    // (PQCLIENT-1). The sqlx PostgreSQL transport is native-tls
-    // (system OpenSSL - PQ-capable on its own, group DESIGN.md §3.2).
-    sentin8::tls::crypto::install_platform_provider();
+    // Install the CLIENT-side PQ crypto provider before any TLS traffic.
+    //
+    // The workspace reqwest uses rustls-tls-native-roots-no-provider and
+    // panics without a provider, and the PQ verification graft
+    // (PQCLIENT-1) is required so outbound HTTPS verifies ML-DSA chains.
+    //
+    // CLIENT-shaped, not the platform one (TLSCLI-1): the CLI dials fleets
+    // it did not start in and has no guarantee the operator env (and its
+    // SENTIN8_TLS_PQ_MODE) is loaded - the platform provider is
+    // mode-keyed and its unset default is `exclusive` (ML-KEM only),
+    // which cannot negotiate with a `classical` fleet at all. The client
+    // provider offers the superset (ML-KEM first, classical fallback), so
+    // one binary reaches every posture. The sqlx PostgreSQL transport is
+    // native-tls (system OpenSSL - PQ-capable on its own, group
+    // DESIGN.md §3.2) and is unaffected either way.
+    sentin8::tls::crypto::install_client_provider();
 
     println!(
         "{} v{} (build {})",

@@ -227,6 +227,22 @@ namespace.
 
 ## 5. Cross-Cutting Concerns
 
+- **The CLI dials fleets it did not start (TLSCLI-1).** The CLI installs the
+  CLIENT-shaped TLS provider (`install_client_provider`, tls README "Two
+  installers, two postures"), not the mode-keyed platform one. The
+  difference is the key-exchange OFFER: the platform provider matches the
+  fleet it runs inside and reads `SENTIN8_TLS_PQ_MODE` from its
+  environment, but the CLI is an operator tool that may be installed on a
+  provisioned host with no env file - `config::pq_mode()` falls back to
+  `exclusive` (ML-KEM only), and against a `classical` fleet that offered
+  no shared group: every HTTPS call died with
+  `alert 40 (handshake_failure)` while `openssl s_client` reached the same
+  host instantly. The client provider offers the SUPERSET (ML-KEM first,
+  classical fallback) and reads no environment, so one binary negotiates
+  with every posture. Verification posture is unchanged in both: the PQ
+  algorithms are grafted in either way, and an untrusted anchor fails
+  closed.
+
 - **Auth states**: 's two-state contract - pre-identity
   commands work only with the DDL superuser; post-identity, every CLI
   action requires the signed-in operator. `db bootstrap` refuses to run
