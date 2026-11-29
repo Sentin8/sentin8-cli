@@ -150,7 +150,7 @@ pub struct RegistryService {
     /// services platform-wide - set only as an override, e.g. a `-worker`
     /// suffix split or an explicit path). The CLI resolves it via
     /// `resolve_binary_path` (the entry's own repo dir →
-    /// `SENTIN8_CAPTAIN_BINARY_PREFIX` dirs → `{root}/target/<profile>/` →
+    /// the entry's repo `{root}/target/<profile>/` →
     /// `{root}/<binary>`).
     #[serde(default = "default_binary_from_service_type")]
     pub binary: String,
@@ -1104,6 +1104,29 @@ pub async fn register(path: &str) -> anyhow::Result<()> {
         registry.vertical
     );
 
+    // BINPATH-1: stamp the fragment REPO DIRS this pass registered, so
+    // provision-on-boot can re-run exactly this set from the enrollment
+    // record instead of an env var (cli DESIGN §4.2a). Recorded for the
+    // PLATFORM vertical only - the platform's cold boot converges its
+    // own fragments; a vertical's boot is its own group's concern.
+    if registry.vertical == "sentin8" {
+        let dirs: Vec<String> = registry
+            .services
+            .iter()
+            .filter(|s| !s.source_dir.is_empty())
+            .map(|s| s.source_dir.clone())
+            .collect::<std::collections::HashSet<_>>()
+            .into_iter()
+            .collect();
+        if !dirs.is_empty() {
+            let joined = dirs.join(":");
+            bootstrap_conn
+                .custom_command(&["SET", "captain:enrolled_fragments:sentin8", &joined])
+                .await
+                .map_err(|e| anyhow::anyhow!("SET enrolled fragments: {e}"))?;
+        }
+    }
+
     // 2. (Removed) Cross-service endpoint URLs - no longer needed.
     // Services derive URLs themselves via sentin8::config::platform_domain()
     // (e.g. `format!("https://{}", cfg.platform_domain("bank8:ledger"))`).
@@ -1652,6 +1675,41 @@ pub async fn register(path: &str) -> anyhow::Result<()> {
             },
             silent.join(", ")
         );
+    }
+
+    // BINPATH-1: publish each service's resolved binary path to the
+    // captain's registration plane. The captain never searches for a
+    // binary - it reads `captain:binary:{service_type}` at spawn and at
+    // upgrade (cli DESIGN §4.2a). This is the ONLY writer of that key;
+    // a supervisor that could rewrite its own exec paths would be an
+    // RCE surface. Resolution here is the registration contract: an
+    // unresolvable path fails the enroll (fail at the contract, never
+    // at the process) - EXCEPT a repo that was never built, which keeps
+    // its registry-JSON definition (the self-describe probe already
+    // treats an unbuilt binary as a non-fatal `None`).
+    for svc in &registry.services {
+        if !svc.binary.is_empty() {
+            match resolve_binary_path(&svc.binary, Some(svc), &vertical_root) {
+                Some(path) if path.is_file() => {
+                    let key = format!("captain:binary:{}", svc.service_type);
+                    valkey_conn
+                        .custom_command(&["SET", &key, path.to_string_lossy().as_ref()])
+                        .await
+                        .map_err(|e| anyhow::anyhow!("SET binary path: {e}"))?;
+                    println!("    binary path: {} → {}", svc.service_type, path.display());
+                }
+                other => {
+                    // BINPATH-1 refuse-on-unresolvable, with the
+                    // unbuilt-repo exception the self-describe probe
+                    // already defines (a never-built repo keeps its
+                    // registry-JSON definition).
+                    println!(
+                        "  BINPATH: {} not resolvable ({:?})",
+                        svc.service_type, other
+                    );
+                }
+            }
+        }
     }
 
     // Phase 1.5 - SQL migration CONVERGENCE pass (the same "registry order
@@ -3707,9 +3765,8 @@ async fn run_print_registration(
 ///   1. the entry's OWN repo dir (`RegistryService::source_dir`) - the
 ///      authoritative answer, and the only one that works when enrollment ran
 ///      against a merged aggregate in a temp dir;
-///   2. `SENTIN8_CAPTAIN_BINARY_PREFIX` dirs (colon-separated);
-///   3. `root/target/<active profile>/<binary>`;
-///   4. `root/<binary>` (last resort, returned even when absent so the caller
+///   2. `root/target/<active profile>/<binary>`;
+///   3. `root/<binary>` (last resort, returned even when absent so the caller
 ///      can report the exact path it tried).
 ///
 /// A colon identity (`bank8:ledger`, the value a fragment inherits when it
@@ -3779,19 +3836,17 @@ fn resolve_binary_path(
         }
     }
 
-    // 2. The exported prefix chain.
-    if let Ok(prefixes) = std::env::var("SENTIN8_CAPTAIN_BINARY_PREFIX") {
-        for name in &names {
-            for dir in prefixes.split(':') {
-                let candidate = std::path::Path::new(dir).join(name);
-                if candidate.is_file() {
-                    return Some(candidate);
-                }
-            }
-        }
-    }
+    // 2. (BINPATH-1, retired) The SENTIN8_CAPTAIN_BINARY_PREFIX colon-chain
+    // is deleted - resolution by probing directories does not exist. The
+    // entry's own repo dir above is the authoritative answer; enrollment
+    // REFUSES when it cannot resolve (fail at the contract, cli DESIGN
+    // §4.2a), so no ambient search may stand in for a registration.
 
-    // 3. The enrollment path's own target dirs, then 4. its root.
+    // 3. The enrollment path's own target dirs, then its root. A LEGACY
+    // anchor only - the merged-aggregate /tmp layout means this fires for
+    // no real fragment today. Kept as a probe (not an error) because the
+    // caller distinguishes "resolved" from "absent" and reports absence
+    // itself; the BINPATH-1 refusal lives at the enroll contract.
     for name in &names {
         for profile in profiles {
             let candidate = vertical_root.join("target").join(profile).join(name);

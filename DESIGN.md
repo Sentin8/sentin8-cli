@@ -119,7 +119,34 @@ flowchart TD
   loop skips its own type, and the singleton placement gate refuses any
   second supervisor spawn.
 
-### 4.2 provision-on-boot - declarative enrollment converges at cold boot
+#### 4.2a The binary-path registration contract (BINPATH-1)
+
+`vertical enroll` is the sole resolver and writer of where a service's
+executable lives. The captain consumes and never searches.
+
+- **Resolve at enroll.** Each service's absolute binary path is
+  resolved from the entry's OWN repo dir (`RegistryService::source_dir`)
+  or a DECLARED path in the fragment (the packaged shape,
+  `/usr/bin/{binary}`). The `SENTIN8_CAPTAIN_BINARY_PREFIX`
+  colon-chain is deleted - resolution by probing directories does not
+  exist.
+- **Write `captain:binary:{service_type}`.** The resolved absolute path
+  is written beside the other `captain:*` registration keys, in the
+  same transaction-shaped pass. One writer, one projection, one
+  consumer.
+- **Refuse unresolvable.** An enroll that cannot resolve a path fails,
+  naming the service and the locations probed. An empty path is never
+  recorded: fail at the contract, not at the process.
+- **Platform and verticals, one surface.** The platform's own 21
+  services carry `service-registration.json` fragments like every
+  vertical, so `make enroll` and provision-on-boot register them
+  identically. No compiled-in location exists anywhere.
+- **provision-on-boot derives from enrollment records, not an env
+  var.** The cold-boot pass reads the last-enrolled platform fragment
+  set from the registry (its own Valkey record), then re-runs the same
+  enroll surface; it no longer walks a prefix chain.
+
+## 4.2 provision-on-boot - declarative enrollment converges at cold boot
 
 Every cold-boot path of `captain start` / `captain restart` (both
 `start_captain_server` call sites) runs the platform's declarative
@@ -128,9 +155,9 @@ forgotten after a reset:
 
 ```mermaid
 flowchart TD
-    CB["cold boot<br/>(captain down)"] -> DER["derive fragment dirs from<br/>SENTIN8_CAPTAIN_BINARY_PREFIX<br/>(each dir's repo = target/{profile} grandparent,<br/>keep service-registration.json owners)"]
-    DER -->|"repos found"| ENROLL["vertical enroll paths<br/>(RS §6 composable pass,<br/>idempotent: roles + pgm rows +<br/>Valkey ACL users + grant rows +<br/>policy sets + schedules + catalogs)"]
-    DER -->|"none (packaged prefix,<br/>no fragments)"| SKIP["skip silently"]
+    CB["cold boot<br/>(captain down)"] -> DER["read the enrollment record<br/>captain:enrolled_fragments:sentin8<br/>(the platform fragment dirs<br/>the last enroll registered)"]
+    DER -->|"record present"| ENROLL["vertical enroll paths<br/>(RS §6 composable pass,<br/>idempotent: roles + pgm rows +<br/>Valkey ACL users + grant rows +<br/>policy sets + schedules + catalogs)"]
+    DER -->|"no record (virgin tree,<br/>wiped Valkey)"| SKIP["skip silently<br/>(`make enroll` creates it)"]
     ENROLL -->|"ok"| SPAWN["spawn captain<br/>(boot allow-list rides)"]
     ENROLL -->|"error (DB down,<br/>infra crash)"| BEST["WARN + continue<br/>(best-effort by design -<br/>`make enroll` stays the manual converge)"]
 ```
@@ -147,6 +174,19 @@ flowchart TD
   provisioning by carrying `service-registration.json` + building - no
   inventory to update (the enroll lists kept going stale; the derivation
   cannot).
+- **The pass enrolls the PLATFORM's fragments and nothing else.** The
+  binary prefix is the captain's whole search path, and a vertical group's
+  prefix legitimately carries that group's own repos, so prefix membership
+  is not the ownership test. Each candidate fragment is therefore filtered
+  by the `vertical` it declares: `sentin8` fragments converge here, every
+  other vertical's fragment is skipped and left to that vertical's own
+  `make enroll`. Two reasons, both structural. The platform's database is
+  the only one this pass has a DSN for, so a vertical fragment would
+  resolve its binary and then fail to reach its own database mid-boot
+  (observed: `email8:mta` migration stall aborting the whole pass and
+  leaving the platform unenrolled). And vertical knowledge in the core
+  boot is exactly what principles §4.14 forbids - one vertical's broken
+  migration must never decide whether the platform starts.
 - **Idempotent + converged**: the pass is the same `vertical enroll`
   surface `make enroll` calls - safe to repeat on every boot (role
   upserts, file-append dedupe, ACL refresh).

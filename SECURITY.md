@@ -187,12 +187,14 @@ platform refuses to wait for it:
 
 ### 3.4 Memory-Safe Cryptography
 
-The entire TLS stack is **pure Rust** - `rustls` over the Graviola provider,
+The entire TLS stack is **memory-safe end to end** - a memory-safe
+implementation over the Graviola provider,
 no C, no assembly blobs, no cmake-built vendor code. The historical lesson of
 OpenSSL-class CVEs (Heartbleed-class memory disclosure in the handshake
-path) is addressed by language, not by patching discipline: the crypto layer
-cannot have a buffer overflow because the language forbids it. `unsafe`
-blocks in the security path would be a review-blocking defect.
+path) is addressed by construction, not by patching discipline: the crypto layer
+cannot have a buffer overflow because it holds no unchecked buffer
+arithmetic. An unsafe construct in the security path would be a
+review-blocking defect.
 
 ---
 
@@ -511,7 +513,7 @@ network assumption, and no shared bearer token floating between services.
 | Introspection/response forgery | JARM + RFC 9701 signed introspection |
 | Stealthy policy changes | Policy-as-data: versioned, shadow-mode preview, hot-reload, admin-audited |
 | Availability-as-security (boot storms, saturation) | Admission-controlled certificate minting (`503 + Retry-After`), tier-gated boots, bounded retries with DLQ |
-| Memory-safety CVEs in the crypto path | Pure-Rust TLS stack (rustls/Graviola); no C in the handshake path |
+| Memory-safety CVEs in the crypto path | Entirely memory-safe TLS stack (Graviola provider); no C in the handshake path |
 | Unauditable admin actions | Same-transaction audit journal + verified-identity attribution + time-boxed actor tokens |
 
 ---
@@ -570,7 +572,7 @@ network assumption, and no shared bearer token floating between services.
 | Phishing-resistant auth | WebAuthn passkeys | W3C WebAuthn |
 | Envelope encryption | AES-256-GCM, key-versioned | NIST SP 800-38D |
 | Disclosure digests | SHA-256 | FIPS 180-4 |
-| Post-quantum TLS implementation | Pure Rust (rustls + Graviola provider) | - |
+| Post-quantum TLS implementation | Memory-safe TLS stack (Graviola provider) | - |
 
 ---
 
@@ -583,8 +585,9 @@ network assumption, and no shared bearer token floating between services.
   authorization with direct SQL or internal endpoints, so every green run
   re-verifies the real pipeline (authentication → Shield → RLS → audit),
   not a mocked one.
-- **The whole crypto stack is memory-safe pure Rust** - the supply-chain
-  surface for the handshake path is auditable in one language.
+- **The whole crypto stack is memory-safe** - no unchecked buffer
+  arithmetic and no vendor C in the handshake path, so the supply-chain
+  surface is small enough to audit.
 - **Boot is fail-closed** - invalid policy text, unreadable certificates,
   or unresolvable identity refuse startup; a half-initialized service never
   serves traffic.

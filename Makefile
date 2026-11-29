@@ -7,7 +7,7 @@
 #
 # Self-contained dev controls for THIS starter. Sources the root .env for
 # fleet env, guarantees the dev infra, and uses an ABSOLUTE
-# SENTIN8_CAPTAIN_BINARY_PREFIX (cwd-independent — RS §4.5.1-1).
+# (BINPATH-1) binary paths are enrollment-recorded (captain:binary:{type}).
 SHELL := /bin/bash
 CARGO ?= cargo
 RELEASE ?=

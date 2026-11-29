@@ -283,19 +283,37 @@ fn parse_scope_list(arg: Option<&str>) -> Vec<String> {
         .collect()
 }
 
-/// Find the sentin8-captain binary.
+/// Find the sentin8-captain binary (BINPATH-1).
+///
+/// The CLI's own group layout is the only place it may look for the
+/// SUPERVISOR: the captain is not a registered service (it is the
+/// registry's consumer), and the enrollment-recorded
+/// `captain:binary:{service_type}` keys are written by an enroll this
+/// very binary drives. The search is therefore the group's target dirs
+/// for the active profile - never an ambient env-var chain.
 fn find_captain_binary() -> PathBuf {
-    let prefix = std::env::var("SENTIN8_CAPTAIN_BINARY_PREFIX").ok();
-    if let Some(prefix) = prefix {
-        for dir in prefix.split(':') {
-            let path = PathBuf::from(dir).join("sentin8-captain");
-            if path.is_file() {
-                return path;
-            }
+    // The active build profile decides which target dir is
+    // authoritative (a debug CLI must not boot a stale release
+    // captain, and vice versa).
+    let profile = std::env::var("SENTIN8_BUILD_PROFILE").unwrap_or_else(|_| "debug".into());
+    let profiles: [&str; 2] = if profile == "release" {
+        ["release", "debug"]
+    } else {
+        ["debug", "release"]
+    };
+    // The sibling captain repo's own target dirs (the CLI runs from
+    // sentin8-cli/ inside the group).
+    for prof in profiles {
+        let path = PathBuf::from("../sentin8-captain/target")
+            .join(prof)
+            .join("sentin8-captain");
+        if path.is_file() {
+            return path;
         }
-        return PathBuf::from(prefix.split(':').next().unwrap_or("")).join("sentin8-captain");
     }
-    PathBuf::from("target/release/sentin8-captain")
+    PathBuf::from("../sentin8-captain/target")
+        .join(profiles[0])
+        .join("sentin8-captain")
 }
 
 /// Auto-detect the first non-loopback IPv4 address by opening a UDP
@@ -756,33 +774,60 @@ async fn provision_platform_fragments() {
         );
         return;
     }
-    // The binary prefix carries one `{repo}/target/{profile}` dir per BUILT
-    // repo; the repo is TWO levels up from each dir. Keep only repos that
-    // carry a `service-registration.json` fragment.
-    let prefix = std::env::var("SENTIN8_CAPTAIN_BINARY_PREFIX").ok();
-    let Some(prefix) = prefix else {
+    // (BINPATH-1) The fragment set comes from the enrollment RECORD, not
+    // an env var: every successful platform enroll stamps its fragment
+    // repo dirs under `captain:enrolled_fragments:sentin8`, and the cold
+    // boot re-runs exactly that set. The set is a record of what was
+    // registered, so the boot converges the same enrollment the operator
+    // ran - including on a tree where no prefix was ever exported. A
+    // missing key (a never-enrolled tree, or a wiped Valkey) skips
+    // silently: `make enroll` stays the manual converge.
+    let valkey_url = std::env::var("VALKEY_URL")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(sentin8::config::service_valkey_url);
+    let conn = match crate::vertical_registry::open_admin_valkey_conn(&valkey_url).await {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!(
+                "provision-on-boot: Valkey unreachable ({e}) - skipping the \
+                 enrollment pass; run `make enroll` to converge manually"
+            );
+            return;
+        }
+    };
+    let raw: Option<String> = glide::cmd("GET")
+        .arg("captain:enrolled_fragments:sentin8")
+        .query_async(&conn)
+        .await
+        .unwrap_or(None);
+    let Some(raw) = raw.filter(|s| !s.trim().is_empty()) else {
+        // First boot on a virgin tree: nothing was ever enrolled here.
+        // The pass stays silent - `make enroll` or the group's start
+        // flow creates the record this pass reads.
         return;
     };
     let mut repos: Vec<std::path::PathBuf> = Vec::new();
     let mut seen = std::collections::HashSet::new();
-    for dir in prefix.split(':').filter(|d| !d.trim().is_empty()) {
+    for dir in raw.split(':').filter(|d| !d.trim().is_empty()) {
         let path = std::path::Path::new(dir);
-        // The repo dir: grandparent of `{repo}/target/{profile}`; for any
-        // other layout (a bare repo dir in the prefix) the dir itself.
-        let repo_candidate = path
-            .ancestors()
-            .nth(2)
-            .unwrap_or(path)
-            .to_path_buf();
-        let repo = if repo_candidate.join("service-registration.json").is_file() {
-            repo_candidate
-        } else if path.join("service-registration.json").is_file() {
-            path.to_path_buf()
-        } else {
+        if !path.join("service-registration.json").is_file() {
             continue;
-        };
-        if seen.insert(repo.clone()) {
-            repos.push(repo);
+        }
+        // Ownership filter (DESIGN §4.2): this pass converges the PLATFORM's
+        // own fragments only. The record may predate a vertical filter or be
+        // written by a group whose set mixes repos, so each candidate is
+        // re-checked against the `vertical` it declares. A vertical fragment
+        // here would resolve its binary and then fail to reach its own
+        // database mid-boot (no DSN on this pass), aborting the whole
+        // enrollment and leaving the platform unenrolled; and one vertical's
+        // broken migration must never decide whether the platform starts
+        // (principles §4.14).
+        if !fragment_targets_platform(path) {
+            continue;
+        }
+        if seen.insert(path.to_path_buf()) {
+            repos.push(path.to_path_buf());
         }
     }
     // Deterministic order - order does not matter for idempotent upserts,
@@ -804,6 +849,34 @@ async fn provision_platform_fragments() {
             "provision-on-boot: enrollment pass failed ({e}) - the platform boots WITHOUT fresh identity rows; run `make enroll` to converge manually"
         );
     }
+}
+
+/// The platform vertical's name - the sole owner of the cold-boot
+/// provision-on-boot pass (DESIGN §4.2).
+const PLATFORM_VERTICAL: &str = "sentin8";
+
+/// Whether a repo's `service-registration.json` declares the PLATFORM's
+/// own vertical.
+///
+/// The provision-on-boot pass converges the platform's fragments only
+/// (DESIGN §4.2): prefix membership cannot answer "who owns this repo",
+/// because a group Makefile's prefix legitimately carries that group's
+/// repos. The declaration on the fragment can, and it is data the repo
+/// already owns - no inventory to keep in step.
+///
+/// An unreadable or malformed fragment counts as NOT platform: the boot
+/// must never enrol a repo whose ownership it cannot establish, and a
+/// broken vertical fragment is that vertical's own `make enroll` to
+/// report.
+fn fragment_targets_platform(repo: &std::path::Path) -> bool {
+    let path = repo.join("service-registration.json");
+    let Ok(raw) = std::fs::read_to_string(&path) else {
+        return false;
+    };
+    let Ok(doc) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return false;
+    };
+    doc.get("vertical").and_then(|v| v.as_str()) == Some(PLATFORM_VERTICAL)
 }
 
 /// Start captain in the background.
@@ -833,9 +906,6 @@ async fn start_captain_server(
         .append(true)
         .open(&captain_log)?;
 
-    let prefix_env = std::env::var("SENTIN8_CAPTAIN_BINARY_PREFIX")
-        .unwrap_or_else(|_| "target/release".to_string());
-
     // Resolve the local IP - auto-detect if not provided.
     let resolved_ip = match local_ip {
         Some(ip) => ip.clone(),
@@ -845,8 +915,10 @@ async fn start_captain_server(
     };
 
     let mut cmd = std::process::Command::new(&binary);
-    cmd.env("SENTIN8_CAPTAIN_BINARY_PREFIX", &prefix_env)
-        .env("SENTIN8_CAPTAIN_LOCAL_IP", &resolved_ip)
+    // (BINPATH-1) no binary search path is exported to the spawned captain:
+    // it resolves every instance's binary from the enrollment-recorded
+    // `captain:binary:{service_type}` keys (captain DESIGN §2.0).
+    cmd.env("SENTIN8_CAPTAIN_LOCAL_IP", &resolved_ip)
         .stdin(Stdio::null())
         .stdout(Stdio::from(log_file.try_clone()?))
         .stderr(Stdio::from(log_file));
