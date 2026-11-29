@@ -187,6 +187,12 @@ CREATE TABLE IF NOT EXISTS sys.vertical_services (
     -- writes this column - so the replica DDL must carry it too or the
     -- upsert fails with `column "exposure" ... does not exist`.
     exposure      TEXT NOT NULL DEFAULT 'internal',
+    -- Domain-unit class (sentin8/DESIGN.md §1.1): `vertical` for a business
+    -- sold into an external market, `extension` for a domain that extends the
+    -- operator's own operation (Serv8). Mirrored from the platform row by
+    -- `replicate_registry_to_substrate`, so the replica DDL must carry it too
+    -- or that upsert fails on a missing column - same rule as `exposure`.
+    kind          TEXT NOT NULL DEFAULT 'vertical',
     PRIMARY KEY (vertical, service_type)
 );
 
@@ -195,6 +201,10 @@ CREATE TABLE IF NOT EXISTS sys.vertical_services (
 -- full re-init - same idiom as the platform-side ALTER).
 ALTER TABLE sys.vertical_services
     ADD COLUMN IF NOT EXISTS exposure TEXT NOT NULL DEFAULT 'internal';
+
+-- Same convergence for the domain-unit class (sentin8/DESIGN.md §1.1).
+ALTER TABLE sys.vertical_services
+    ADD COLUMN IF NOT EXISTS kind TEXT NOT NULL DEFAULT 'vertical';
 
 ALTER TABLE sys.vertical_services ENABLE ROW LEVEL SECURITY;
 ALTER TABLE sys.vertical_services FORCE ROW LEVEL SECURITY;

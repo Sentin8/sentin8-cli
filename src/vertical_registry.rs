@@ -33,6 +33,20 @@ pub struct VerticalRegistry {
     pub vertical: String,
     #[serde(default)]
     pub verticals: Vec<String>,
+    /// What class of domain unit this registry describes (`sentin8/DESIGN.md`
+    /// §1.1): `vertical` for a business sold into an external market, or
+    /// `extension` for a domain that extends the operator's own operation
+    /// (Serv8). Absent means `vertical` - every unit enrolled before the
+    /// distinction existed was a Vertical, so the default is the historically
+    /// correct one and no existing registry has to change to keep working.
+    ///
+    /// This is a declaration, not an inference: the two classes are
+    /// structurally identical (own database, service set, SDK facade, apps,
+    /// built by `vertical init`/`enroll`), so nothing about a repo's shape can
+    /// reveal its class. The value rides every `sys.vertical_services` row this
+    /// registry enrolls.
+    #[serde(default = "default_kind")]
+    pub kind: String,
     pub services: Vec<RegistryService>,
     /// Vertical-wide env vars (REG-9 / design `sentin8-service-self-registration-design.md`
     /// §3.5): merged into EVERY service's captain catalog `extra_env` at
@@ -436,6 +450,44 @@ pub struct CliCommandArg {
 /// Default apps directory name.
 fn default_apps_dir() -> String {
     "apps".to_string()
+}
+
+/// Default `kind` for a registry that does not declare one: `vertical`
+/// (`sentin8/DESIGN.md` §1.1). Every unit enrolled before the Vertical /
+/// Extension distinction existed was a Vertical, and an Extension must opt in
+/// explicitly - a silent default of `extension` would let a misconfigured
+/// business domain lose its market classification without anyone noticing.
+fn default_kind() -> String {
+    "vertical".to_string()
+}
+
+/// Read the group-level declarations for a path being enrolled, if present.
+///
+/// The per-repo `service-registration.json` fragments describe ONE service and
+/// cannot know their group's domain-unit class. A group root may therefore
+/// carry a `vertical-registry.json` whose only purpose here is the group-wide
+/// `kind` (sentin8/DESIGN.md §1.1).
+///
+/// Enroll normally receives SERVICE repo dirs (`{group}/{group}-{service}`), not
+/// the group root, so the declaration is looked up in the given directory first
+/// and then in its parent (the group root). Returns `None` when neither carries
+/// the file, so ordinary enroll paths are unaffected.
+fn load_group_declarations(dir: &std::path::Path) -> anyhow::Result<Option<String>> {
+    let own = dir.join("vertical-registry.json");
+    let parent = dir
+        .parent()
+        .map(|p| p.join("vertical-registry.json"))
+        .filter(|p| p.exists());
+    let path = if own.exists() {
+        Some(own)
+    } else {
+        parent
+    };
+    let Some(path) = path else {
+        return Ok(None);
+    };
+    let reg = load_registry(&path.to_string_lossy())?;
+    Ok(Some(reg.kind))
 }
 
 /// Load a vertical registry from a JSON file.
@@ -851,6 +903,15 @@ fn load_registry_path(path: &str) -> anyhow::Result<VerticalRegistry> {
         reg
     };
     if p.is_dir() {
+        // Group-level declarations (sentin8/DESIGN.md §1.1): a domain-unit
+        // root may carry a `vertical-registry.json` that declares group-wide
+        // facts - `kind` (vertical | extension) and the group's `verticals`
+        // list - separate from the per-repo `service-registration.json`
+        // fragments. A service fragment cannot know its group's class, so
+        // without this the kind would always fall back to the default and an
+        // Extension would silently enroll as a Vertical.
+        let group_kind = load_group_declarations(p)?;
+
         let frag = p.join("service-registration.json");
         let frag_path = frag.to_string_lossy().to_string();
         if !frag.exists() {
@@ -861,18 +922,60 @@ fn load_registry_path(path: &str) -> anyhow::Result<VerticalRegistry> {
                 let reg = load_registry(&legacy.to_string_lossy())?;
                 return Ok(stamp(reg, p));
             }
+            // A GROUP ROOT (e.g. `serv8/`, whose services are separate repos):
+            // the per-repo fragments are discovered by the caller, so the root
+            // itself only contributes the group declarations. Returning a
+            // declaration-only registry keeps this path working when the group
+            // root is also passed as a path.
+            if group_kind.is_some() {
+                let reg = VerticalRegistry {
+                    vertical: p
+                        .file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_default(),
+                    verticals: Vec::new(),
+                    kind: group_kind.unwrap_or_else(default_kind),
+                    services: Vec::new(),
+                    extra_env: std::collections::HashMap::new(),
+                    apps_dir: default_apps_dir(),
+                    policies: Vec::new(),
+                    relations: Vec::new(),
+                    apps: Vec::new(),
+                    consent_providers: Vec::new(),
+                    service_actions: Vec::new(),
+                    error_codes: Vec::new(),
+                    audit_findings: Vec::new(),
+                    sql_dirs: Vec::new(),
+                    admin_ui: Vec::new(),
+                    consent_flows: Vec::new(),
+                    cli_commands: Vec::new(),
+                    valkey: None,
+                };
+                return Ok(stamp(reg, p));
+            }
             anyhow::bail!(
                 "directory {path} has neither service-registration.json nor vertical-registry.json"
             );
         }
-        let reg = load_registry(&frag_path)?;
+        let mut reg = load_registry(&frag_path)?;
+        // A group-level declaration wins over the fragment default, so a
+        // repo-scoped enroll inside an Extension still records the Extension
+        // class on every row.
+        if let Some(kind) = group_kind {
+            reg.kind = kind;
+        }
         Ok(stamp(reg, p))
     } else if p.is_file() {
         let parent = p
             .parent()
             .map(|d| d.to_path_buf())
             .unwrap_or_else(|| std::path::PathBuf::from("."));
-        let reg = load_registry(path)?;
+        let mut reg = load_registry(path)?;
+        // Same group-level precedence as the directory branch: a fragment path
+        // still inherits its group's declared class.
+        if let Some(kind) = load_group_declarations(&parent)? {
+            reg.kind = kind;
+        }
         Ok(stamp(reg, &parent))
     } else {
         anyhow::bail!("path not found: {path}")
@@ -1038,6 +1141,7 @@ pub async fn register(path: &str) -> anyhow::Result<()> {
             subdomain TEXT NOT NULL,
             health_path TEXT NOT NULL DEFAULT '/v1/health',
             admin_ui JSONB,
+            kind TEXT NOT NULL DEFAULT 'vertical',
             PRIMARY KEY (vertical, service_type)
         )"#,
     )
@@ -1048,6 +1152,18 @@ pub async fn register(path: &str) -> anyhow::Result<()> {
     sqlx::query(r#"ALTER TABLE vertical_services ADD COLUMN IF NOT EXISTS admin_ui JSONB"#)
         .execute(&pool)
         .await?;
+
+    // Domain-unit class (sentin8/DESIGN.md §1.1): `vertical` for a business
+    // sold into an external market, `extension` for a domain that extends the
+    // operator's own operation (Serv8). Declared by the group's registration
+    // and applied to every row it enrolls; `vertical` is the default so rows
+    // written before the distinction existed stay correctly classified.
+    sqlx::query(
+        r#"ALTER TABLE vertical_services
+             ADD COLUMN IF NOT EXISTS kind TEXT NOT NULL DEFAULT 'vertical'"#,
+    )
+    .execute(&pool)
+    .await?;
 
     // Certificate exposure (TLS-EXPOSURE-1, acme DESIGN §4.1b): the
     // service's own declaration of whether an unmanaged browser reaches
@@ -1743,6 +1859,7 @@ pub async fn register(path: &str) -> anyhow::Result<()> {
         register_service_from_registration(
             &pool,
             &registry.vertical,
+            &registry.kind,
             &reg.service_json,
             reg.admin_ui_json.as_ref(),
             reg.admin_scopes_json.as_ref(),
@@ -2444,8 +2561,9 @@ async fn replicate_registry_to_substrate(
         String,
         Option<serde_json::Value>,
         String,
+        String,
     )> = sqlx::query_as(
-        r#"SELECT vertical, service_type, subdomain, health_path, admin_ui, exposure
+        r#"SELECT vertical, service_type, subdomain, health_path, admin_ui, exposure, kind
                  FROM sys.vertical_services"#,
     )
     .fetch_all(platform_pool)
@@ -2453,16 +2571,17 @@ async fn replicate_registry_to_substrate(
     .map_err(|e| anyhow::anyhow!("registry replica read: {e}"))?;
     let row_count = rows.len();
 
-    for (vertical, service_type, subdomain, health_path, admin_ui, exposure) in &rows {
+    for (vertical, service_type, subdomain, health_path, admin_ui, exposure, kind) in &rows {
         sqlx::query(
             r#"INSERT INTO sys.vertical_services
-                   (vertical, service_type, subdomain, health_path, admin_ui, exposure)
-               VALUES ($1, $2, $3, $4, $5, $6)
+                   (vertical, service_type, subdomain, health_path, admin_ui, exposure, kind)
+               VALUES ($1, $2, $3, $4, $5, $6, $7)
                ON CONFLICT (vertical, service_type) DO UPDATE
                  SET subdomain = EXCLUDED.subdomain,
                      health_path = EXCLUDED.health_path,
                      admin_ui = EXCLUDED.admin_ui,
-                     exposure = EXCLUDED.exposure"#,
+                     exposure = EXCLUDED.exposure,
+                     kind = EXCLUDED.kind"#,
         )
         .bind(vertical)
         .bind(service_type)
@@ -2470,6 +2589,7 @@ async fn replicate_registry_to_substrate(
         .bind(health_path)
         .bind(admin_ui)
         .bind(exposure)
+        .bind(kind)
         .execute(vertical_pool)
         .await
         .map_err(|e| anyhow::anyhow!("registry replica upsert {service_type}: {e}"))?;
@@ -2622,6 +2742,7 @@ async fn upsert_registry_policies(
         }
     }
     println!("  Policy sets: {applied} platform row(s) upserted (tenant rows untouched)");
+
     Ok(())
 }
 
@@ -2848,6 +2969,45 @@ pub(crate) async fn upsert_registration_policies(
                     enabled,
                     mode: declared_mode.to_string(),
                 };
+                // Propagate the shipped text to every OTHER env that already
+                // holds a platform-origin copy of this set.
+                //
+                // Env creation copies the SYSTEM `origin='platform'` sets into
+                // the new env once (`seed_env_platform_policies_tx`); that
+                // snapshot never refreshes on its own, so a corrected policy
+                // reached only SYSTEM while the environments actually serving
+                // requests kept the text they were born with. The symptom is a
+                // permanent enforced-deny on an action the shipped policy
+                // permits (found by serv8-e2e: the corrected catalogue write
+                // policy sat at SYSTEM v84 while the staff env still ran v1).
+                //
+                // Same transaction as the SYSTEM upsert, so the single reload
+                // event below sees every row already current. Tenant-authored
+                // (`origin='tenant'`) rows are never touched.
+                let _ = sqlx::query(
+                    r#"UPDATE sys.policy_sets
+                          SET description = $1,
+                              policies    = $2,
+                              schema      = $3,
+                              mode        = $4,
+                              enabled     = $5,
+                              version     = sys.policy_sets.version + 1,
+                              updated_at  = now()
+                        WHERE service = $6
+                          AND policy_set_name = $7
+                          AND env_id <> $8
+                          AND origin = 'platform'"#,
+                )
+                .bind(description)
+                .bind(text)
+                .bind(schema)
+                .bind(declared_mode)
+                .bind(enabled)
+                .bind(service)
+                .bind(name)
+                .bind(sys_env)
+                .execute(&mut *tx)
+                .await;
                 if !substrate {
                     sentin8::bus::outbox::insert_policy_event(&mut *tx, &envelope).await?;
                 }
@@ -4049,6 +4209,7 @@ async fn apply_sql_migrations(
 async fn register_service_from_registration(
     pool: &sqlx::PgPool,
     vertical: &str,
+    kind: &str,
     service_json: &serde_json::Value,
     admin_ui_json: Option<&serde_json::Value>,
     admin_scopes_json: Option<&serde_json::Value>,
@@ -4089,13 +4250,14 @@ async fn register_service_from_registration(
     // Upsert into sentin8_vertical_services.
     sqlx::query(
         r#"INSERT INTO sys.vertical_services
-               (vertical, service_type, subdomain, health_path, admin_ui, exposure)
-           VALUES ($1, $2, $3, $4, $5, $6)
+               (vertical, service_type, subdomain, health_path, admin_ui, exposure, kind)
+           VALUES ($1, $2, $3, $4, $5, $6, $7)
            ON CONFLICT (vertical, service_type) DO UPDATE
              SET subdomain = EXCLUDED.subdomain,
                  health_path = EXCLUDED.health_path,
                  admin_ui = EXCLUDED.admin_ui,
-                 exposure = EXCLUDED.exposure"#,
+                 exposure = EXCLUDED.exposure,
+                 kind = EXCLUDED.kind"#,
     )
     .bind(vertical)
     .bind(service_type)
@@ -4103,6 +4265,7 @@ async fn register_service_from_registration(
     .bind(health_path)
     .bind(admin_ui_json)
     .bind(exposure)
+    .bind(kind)
     .execute(pool)
     .await?;
 
