@@ -1852,22 +1852,20 @@ pub async fn register(path: &str) -> anyhow::Result<()> {
                     .and_then(|sp| sp.split(',').next())
                     .map(|s| s.trim().trim_matches('"').to_string())
                     .unwrap_or_default();
-                if !first.is_empty() {
-                    let live: bool = sqlx::query_scalar(&format!(
-                        "SELECT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = '{first}')"
-                    ))
-                    .fetch_one(&vertical_pool)
-                    .await
-                    .unwrap_or(false);
-                    if live {
-                        continue; // the role's path already resolves
-                    }
-                }
-                // Candidate schema owners, most-specific first.
+                // Candidate schema owners, most-specific first. The leaf
+                // schema BEFORE the bare vertical: a schema-per-service
+                // vertical (email8) owns its leaf tables in `store`, not
+                // the shared `email8`, and the pusher's unqualified
+                // `FROM audit_journal` / `FROM outbox` resolves through the
+                // LEAF schema - resolving to `email8` first silently breaks
+                // every leaf-schema query ("relation audit_journal does not
+                // exist"). A single-schema vertical (bank8: tables in
+                // `bank8`) still resolves because neither `{vertical}_{leaf}`
+                // nor `{leaf}` exist there and the loop falls to `{vertical}`.
                 let candidates = [
                     format!("{}_{}", registry.vertical, leaf),
-                    registry.vertical.clone(),
                     leaf.clone(),
+                    registry.vertical.clone(),
                 ];
                 let mut resolved: Option<String> = None;
                 for cand in &candidates {
@@ -1882,11 +1880,30 @@ pub async fn register(path: &str) -> anyhow::Result<()> {
                         break;
                     }
                 }
-                let Some(schema) = resolved else {
+                let Some(owner) = resolved else {
                     continue; // no schema owns this service yet - nothing to converge to
                 };
+                // Convergence is authoritative for a self-described service
+                // role: the correct path is `{owner}, {vertical}, public`.
+                // Skip ONLY when the role already leads with the resolved
+                // owner; a wrong-but-live first segment (e.g. `email8` for
+                // email8:store, whose leaf is `store`) is drift to repair,
+                // not a reason to bail. Deduplicate when owner == vertical.
+                let has_leaf = first == owner;
+                if has_leaf {
+                    // Already converged (first segment owns the tables). But
+                    // ensure the vertical fallback is also present - a path of
+                    // just `{owner}, public` still resolves, so leave it.
+                    continue;
+                }
+                let mut path_segments = vec![owner.clone()];
+                if owner != registry.vertical {
+                    path_segments.push(registry.vertical.clone());
+                }
+                path_segments.push("public".to_string());
                 let set_sp = sqlx::query(&format!(
-                    "ALTER ROLE {role} SET search_path = {schema}, public"
+                    "ALTER ROLE {role} SET search_path = {}",
+                    path_segments.join(", ")
                 ))
                 .execute(&vertical_pool)
                 .await;
@@ -1894,7 +1911,8 @@ pub async fn register(path: &str) -> anyhow::Result<()> {
                     Ok(_) => {
                         converged += 1;
                         println!(
-                            "    search_path for '{role}' converged to {schema}, public (was: {})",
+                            "    search_path for '{role}' converged to {} (was: {})",
+                            path_segments.join(", "),
                             if first.is_empty() { "(unset)" } else { &first }
                         );
                     }
