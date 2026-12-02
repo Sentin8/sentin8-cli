@@ -1434,7 +1434,7 @@ pub async fn register(path: &str) -> anyhow::Result<()> {
                         // config means unset (fill it), a present
                         // search_path means owned (never clobber).
                         let existing_sp: Option<String> = sqlx::query_scalar(&format!(
-                            "SELECT (SELECT value FROM unnest(rolconfig) AS v \
+                            "SELECT (SELECT v FROM unnest(rolconfig) AS v \
                               WHERE v LIKE 'search_path=%' LIMIT 1) \
                               FROM pg_roles WHERE rolname = '{}'",
                             role
@@ -1837,7 +1837,7 @@ pub async fn register(path: &str) -> anyhow::Result<()> {
                     continue;
                 }
                 let existing_sp: Option<String> = sqlx::query_scalar(&format!(
-                    "SELECT (SELECT value FROM unnest(rolconfig) AS v \
+                    "SELECT (SELECT v FROM unnest(rolconfig) AS v \
                       WHERE v LIKE 'search_path=%' LIMIT 1) \
                       FROM pg_roles WHERE rolname = '{role}'"
                 ))
