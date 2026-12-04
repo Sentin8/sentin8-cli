@@ -196,6 +196,41 @@ CREATE TABLE IF NOT EXISTS sys.vertical_services (
     PRIMARY KEY (vertical, service_type)
 );
 
+-- ── App composition fragments (the zero-coupling registration) ─────────
+--
+-- A composed vertical declares, in its OWN repo
+-- (`composition/app-fragments.json`), the app-presence entries its
+-- enrollment contributes to the HOST apps it composes with: the customer
+-- scopes and the proxy service entries. Enroll publishes the fragment
+-- rows here; Sentin8:App merges the entries into the instance's
+-- `sys.app_instances.allowed_scopes / allowed_services` at provisioning.
+--
+-- The host carries NOTHING: no scope literal, no service name, no
+-- feature flag for any composed vertical. The app-side DISCOVERS the
+-- provider from the session's granted scopes at runtime (a
+-- `{namespace}:{capability}:*` scope pins the provider by the scope
+-- namespace), so a deployment without the composed vertical grants no
+-- such scope and renders nothing - fail-closed by construction.
+CREATE TABLE IF NOT EXISTS sys.vertical_compositions (
+    vertical       TEXT NOT NULL,
+    -- The host app this fragment rides (`ebank`).
+    app_slug       TEXT NOT NULL,
+    -- The scopes this vertical contributes to the host app's instances
+    -- (the customer set; the discovery key lives in the shape).
+    allowed_scopes  TEXT[] NOT NULL DEFAULT '{}',
+    -- The proxy service entries to allow (subdomain names).
+    allowed_services TEXT[] NOT NULL DEFAULT '{}',
+    created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (vertical, app_slug)
+);
+
+ALTER TABLE sys.vertical_compositions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE sys.vertical_compositions FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS sentin8_vertical_compositions_select ON sys.vertical_compositions;
+CREATE POLICY sentin8_vertical_compositions_select ON sys.vertical_compositions FOR SELECT
+    USING (sentin8_context_initialized());
+
 -- Converge a replica created before TLS-EXPOSURE-1 (this file is re-applied
 -- on every enroll, so an existing vertical DB picks the column up without a
 -- full re-init - same idiom as the platform-side ALTER).
@@ -233,6 +268,12 @@ BEGIN
             'GRANT USAGE ON SCHEMA sys TO %I', r.rolname);
         EXECUTE format(
             'GRANT SELECT ON sys.policy_relations, sys.policy_principal_attrs, sys.vertical_services TO %I',
+            r.rolname);
+        -- The app composition substrate: App merges fragments into the
+        -- instance whitelist at provisioning (enroll remains the only
+        -- delete path).
+        EXECUTE format(
+            'GRANT SELECT, INSERT, UPDATE ON sys.vertical_compositions TO %I',
             r.rolname);
         -- Per-env policy-set seeding (event-driven env-init, VDC §VDC.6):
         -- each vertical service copies its SYSTEM-env `origin='platform'`

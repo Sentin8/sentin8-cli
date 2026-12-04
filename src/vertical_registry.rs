@@ -91,6 +91,14 @@ pub struct VerticalRegistry {
     /// Each directory is scanned for `*.sql` files at runtime.
     #[serde(default)]
     pub sql_dirs: Vec<String>,
+    /// App composition fragments (the zero-coupling registration),
+    /// loaded from the ENROLL PATH's `composition/` directory in
+    /// `register_paths` - NOT re-derived inside `register`, whose path
+    /// may be a synthesized temp aggregate. Skipped in serde: a runtime
+    /// field, never part of a registry file.
+    #[serde(skip)]
+    #[serde(default)]
+    pub composition_fragments: Vec<CompositionFragment>,
     /// Admin UI entries for this vertical's services. Each entry declares the
     /// service's admin pages (label, icon, service_flag, pages) that
     /// Sentin8:Dash discovers at runtime to build its dynamic sidebar.
@@ -377,6 +385,24 @@ pub struct RegistryErrorCode {
 pub struct RegistryAuditFinding {
     pub finding: String,
     pub recommendation: String,
+}
+
+/// One app-presence fragment: a composed vertical's contribution to a
+/// host app, loaded from the vertical's `composition/*.json` (the
+/// zero-coupling registration). The HOST carries nothing - enroll
+/// publishes these rows into `sys.vertical_compositions`, and App
+/// merges them into the instance whitelist at provisioning. The
+/// app-side discovers the provider from its session's granted scopes.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct CompositionFragment {
+    /// The host app slug this fragment rides (`ebank`).
+    pub app_slug: String,
+    /// The customer scopes this vertical contributes.
+    #[serde(default)]
+    pub customer_scopes: Vec<String>,
+    /// The proxy service entries to allow.
+    #[serde(default)]
+    pub allowed_services: Vec<String>,
 }
 
 /// A consent flow declared by a vertical (§4.16.2). When Sentin8:Auth's
@@ -950,6 +976,7 @@ fn load_registry_path(path: &str) -> anyhow::Result<VerticalRegistry> {
                     consent_flows: Vec::new(),
                     cli_commands: Vec::new(),
                     valkey: None,
+                    composition_fragments: Vec::new(),
                 };
                 return Ok(stamp(reg, p));
             }
@@ -1001,7 +1028,12 @@ pub async fn register_paths(paths: &[String]) -> anyhow::Result<()> {
     crate::db::ensure_bootstrap(Some("auto: enroll bootstrap-if-needed gate")).await?;
     let mut by_vertical: Vec<(String, VerticalRegistry)> = Vec::new();
     for path in paths {
-        let reg = load_registry_path(path)?;
+        let mut reg = load_registry_path(path)?;
+        // Composition fragments load from the REAL path (the repo dir or
+        // aggregate file the operator named) - `register` later receives
+        // only a synthesized temp aggregate, so the load belongs here.
+        reg.composition_fragments =
+            load_composition_fragments(std::path::Path::new(path), &reg.vertical);
         match by_vertical.iter_mut().find(|(v, _)| *v == reg.vertical) {
             Some((_, merged)) => {
                 merged.services.extend(reg.services);
@@ -1016,6 +1048,9 @@ pub async fn register_paths(paths: &[String]) -> anyhow::Result<()> {
                 merged.consent_flows.extend(reg.consent_flows);
                 merged.cli_commands.extend(reg.cli_commands);
                 merged.sql_dirs.extend(reg.sql_dirs);
+                merged
+                    .composition_fragments
+                    .extend(reg.composition_fragments);
                 merged.verticals.extend(reg.verticals);
                 for (k, val) in reg.extra_env {
                     merged.extra_env.entry(k).or_insert(val);
@@ -1034,13 +1069,14 @@ pub async fn register_paths(paths: &[String]) -> anyhow::Result<()> {
     );
     // Persist each merged registry to a temp aggregate so the existing
     // enroll pipeline (catalog merge, app scan, binary --print-registration)
-    // runs unchanged per vertical.
+    // runs unchanged per vertical. The fragments ride AS A PARAMETER (they
+    // are skipped in serde, so the temp round-trip would drop them).
     for (vertical, reg) in &by_vertical {
         let merged_path = std::env::temp_dir().join(format!("sentin8-enroll-{vertical}.json"));
         let json = serde_json::to_string_pretty(reg)?;
         std::fs::write(&merged_path, json)?;
         let path_str = merged_path.to_string_lossy();
-        register(&path_str).await?;
+        register_with_fragments(&path_str, &reg.composition_fragments).await?;
     }
     Ok(())
 }
@@ -1049,7 +1085,10 @@ pub async fn register_paths(paths: &[String]) -> anyhow::Result<()> {
 ///
 /// Registers services, apps, consent providers, error codes, and audit
 /// findings. Does NOT apply SQL - use `vertical init` for that.
-pub async fn register(path: &str) -> anyhow::Result<()> {
+pub async fn register_with_fragments(
+    path: &str,
+    fragments: &[CompositionFragment],
+) -> anyhow::Result<()> {
     let _ = dotenvy::dotenv();
     let registry = load_registry(path)?;
 
@@ -1197,6 +1236,38 @@ pub async fn register(path: &str) -> anyhow::Result<()> {
     )
     .execute(&pool)
     .await?;
+
+    // The app composition substrate (the zero-coupling registration):
+    // a composed vertical's app-presence fragments, published at enroll
+    // and merged into app instances' whitelists by Sentin8:App at
+    // provisioning. Idempotent DDL + RLS + grants, the same shape as
+    // vertical_services above.
+    sqlx::query(
+        r#"CREATE TABLE IF NOT EXISTS sys.vertical_compositions (
+            vertical        TEXT NOT NULL,
+            app_slug        TEXT NOT NULL,
+            allowed_scopes  TEXT[] NOT NULL DEFAULT '{}',
+            allowed_services TEXT[] NOT NULL DEFAULT '{}',
+            created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+            updated_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+            PRIMARY KEY (vertical, app_slug)
+        )"#,
+    )
+    .execute(&pool)
+    .await?;
+    // A prepared statement carries ONE command (an RLS stack is four);
+    // each step is idempotent, so a re-enroll converges.
+    for ddl in [
+        "ALTER TABLE vertical_compositions ENABLE ROW LEVEL SECURITY",
+        "ALTER TABLE vertical_compositions FORCE ROW LEVEL SECURITY",
+        "DROP POLICY IF EXISTS sentin8_vertical_compositions_select ON vertical_compositions",
+        "CREATE POLICY sentin8_vertical_compositions_select ON vertical_compositions FOR SELECT USING (sentin8_context_initialized())",
+    ] {
+        sqlx::query(ddl)
+            .execute(&pool)
+            .await
+            .map_err(|e| anyhow::anyhow!("vertical_compositions RLS: {e}"))?;
+    }
 
     // Add NOTIFY trigger for domain resolver cache invalidation.
     // The proxy's DomainResolver loads known service types from this table.
@@ -2473,6 +2544,30 @@ pub async fn register(path: &str) -> anyhow::Result<()> {
         if has_legacy { registry.apps.len() } else { 0 }
     );
 
+    // 9b. Publish app composition fragments (the zero-coupling
+    // registration): the composed vertical's OWN declaration of the
+    // app-presence its enrollment contributes to host apps. The host
+    // carries nothing - App merges the published rows into the instance
+    // whitelist at provisioning. The fragments load in `register_paths`
+    // from the REAL enroll path and ride the registry (this function's
+    // `path` may be a synthesized temp aggregate with no composition
+    // directory).
+    for f in fragments {
+        let published = publish_composition_fragments(
+            &registry.vertical,
+            std::slice::from_ref(f),
+            &pool,
+        )
+        .await
+        .map_err(|e| {
+            eprintln!("  WARNING: composition fragment '{}' not published: {e}", f.app_slug);
+            e
+        });
+        if published.is_ok() {
+            println!("  Published composition fragment for '{}'", f.app_slug);
+        }
+    }
+
     // 10. Merge catalog entries into captain's live catalog if captain is running.
     // This tells the running captain process how to spawn the newly enrolled
     // services (binary path, start_priority, use_http_health). If captain
@@ -2583,6 +2678,13 @@ BEGIN
     -- grant predates app's adoption of merged branding; re-applied here so
     -- app_service keeps SELECT after re-bootstrap.
     EXECUTE format('GRANT SELECT ON sys.branding TO sentin8_app_service');
+    -- The app composition substrate (the zero-coupling registration):
+    -- App merges fragments into the instance whitelist at provisioning,
+    -- so its role reads AND writes the fragment table; every other
+    -- service role keeps read-only (the same shape as the Shield
+    -- substrate loop).
+    EXECUTE format('GRANT SELECT, INSERT, UPDATE ON sys.vertical_compositions TO sentin8_app_service');
+    EXECUTE format('GRANT SELECT ON sys.vertical_compositions TO %s', array_to_string(platform_roles, ', '));
     -- DB tenant-table DDL (db design "Table placement"): the db service
     -- creates/alters dynamic tenant tables in ITS OWN schema under its own
     -- role - the CREATE privilege is its declared grant. Re-applied here so
@@ -3398,6 +3500,136 @@ async fn merge_into_captain(registry: &VerticalRegistry, registry_path: &str) {
             "  WARNING: merge-catalog rejected (401) - operator token stale; run `sentin8-cli signin` and re-enroll, or set SENTIN8_CAPTAIN_CATALOG_PATHS for the next captain restart"
         );
     }
+}
+
+/// Load this vertical's composition fragments (`composition/*.json`).
+///
+/// The fragment is the OWNING vertical's declaration, carried in the
+/// vertical repo - the host app's repo carries nothing. Missing file or
+/// directory: an empty list (composing is optional; a vertical without
+/// fragments enrolls like any other). Malformed content: a warning, not
+/// a failure - a broken fragment must not block enrolling the vertical's
+/// services, and the absence of published rows means no app presence.
+fn load_composition_fragments(
+    path: &std::path::Path,
+    vertical: &str,
+) -> Vec<CompositionFragment> {
+    let _ = vertical;
+    // The fragments live in the VERTICAL ROOT's `composition/` directory.
+    // Enroll accepts any mix of repo dirs and aggregate files, so check
+    // the given path itself first (a repo dir carrying its own
+    // `composition/` - the self-describing shape), then its parent (an
+    // aggregate file whose fragments live beside it).
+    let dir_owned = path.join("composition");
+    let dir_parent = path.parent().map(|p| p.join("composition"));
+    let dir = if dir_owned.is_dir() {
+        dir_owned
+    } else if dir_parent.as_ref().map(|d| d.is_dir()).unwrap_or(false) {
+        dir_parent.expect("checked is_dir")
+    } else {
+        return Vec::new();
+    };
+    if !dir.is_dir() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut entries: Vec<std::fs::DirEntry> = match std::fs::read_dir(&dir) {
+        Ok(e) => e.flatten().collect(),
+        Err(e) => {
+            eprintln!("  WARNING: composition dir unreadable: {e}");
+            return out;
+        }
+    };
+    entries.sort_by_key(|e| e.path());
+    for entry in entries {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("json") {
+            continue;
+        }
+        let _ = vertical; // the doc comment carries the vertical; keys carry app_slug
+        match std::fs::read_to_string(&path) {
+            Ok(raw) => {
+                let doc: Result<serde_json::Value, _> = serde_json::from_str(&raw);
+                let mut frags: Vec<CompositionFragment> = Vec::new();
+                match doc {
+                    Ok(v) => {
+                        // Accept both shapes: an array of fragments, or an
+                        // object with an `app_fragments` array (the
+                        // documented fragment file shape).
+                        if let Some(arr) = v.as_array() {
+                            for f in arr {
+                                if let Ok(fr) =
+                                    serde_json::from_value::<CompositionFragment>(f.clone())
+                                {
+                                    frags.push(fr);
+                                }
+                            }
+                        } else if let Some(arr) =
+                            v.get("app_fragments").and_then(|a| a.as_array())
+                        {
+                            for f in arr {
+                                if let Ok(fr) =
+                                    serde_json::from_value::<CompositionFragment>(f.clone())
+                                {
+                                    frags.push(fr);
+                                }
+                            }
+                        }
+                    }
+                    Err(e) => eprintln!(
+                        "  WARNING: composition file {} unparseable: {e}",
+                        path.display()
+                    ),
+                }
+                if frags.is_empty() {
+                    eprintln!(
+                        "  WARNING: composition file {} declared no fragments",
+                        path.display()
+                    );
+                }
+                out.extend(frags);
+            }
+            Err(e) => eprintln!(
+                "  WARNING: composition file {} unreadable: {e}",
+                path.display()
+            ),
+        }
+    }
+    out
+}
+
+/// Publish the vertical's composition fragments into
+/// `sys.vertical_compositions` (the zero-coupling registration).
+///
+/// Upsert per (vertical, app_slug) - re-enroll converges. An empty
+/// fragment set SKIPS (never deletes): removing presence is an explicit
+/// `vertical unregister` concern, not a lost file.
+async fn publish_composition_fragments(
+    vertical: &str,
+    fragments: &[CompositionFragment],
+    pool: &sqlx::PgPool,
+) -> anyhow::Result<usize> {
+    let mut published = 0usize;
+    for f in fragments {
+        sqlx::query(
+            r#"INSERT INTO sys.vertical_compositions
+                 (vertical, app_slug, allowed_scopes, allowed_services)
+               VALUES ($1, $2, $3, $4)
+               ON CONFLICT (vertical, app_slug) DO UPDATE
+                 SET allowed_scopes = EXCLUDED.allowed_scopes,
+                     allowed_services = EXCLUDED.allowed_services,
+                     updated_at = now()"#,
+        )
+        .bind(vertical)
+        .bind(&f.app_slug)
+        .bind(&f.customer_scopes)
+        .bind(&f.allowed_services)
+        .execute(pool)
+        .await
+        .map_err(|e| anyhow::anyhow!("composition fragment upsert '{}': {e}", f.app_slug))?;
+        published += 1;
+    }
+    Ok(published)
 }
 
 /// Scan `apps/*/app.json` files in the vertical root directory and register
