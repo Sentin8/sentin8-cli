@@ -22,13 +22,13 @@ executes two kinds of authority:
 
 ```mermaid
 graph TD
-    OP["Operator"] -> CLI["sentin8-cli"]
-    CLI - "device flow (PKCE)" -> AUTH["Sentin8:Auth"]
-    CLI - "sqlx direct (pre-identity only)" -> PG[("Platform DB")]
-    CLI - "sqlx direct (init: per-vertical SQL)" -> VDB[("Vertical DBs")]
-    CLI - "M2M/bearer (enroll, commands)" -> OWNERS["Owner services"]
-    CLI - "HTTP/UDS" -> CAPT["Sentin8:Captain"]
-    REG["--print-registration JSON<br/>(per-repo service-registration.json)"] -> CLI
+    OP["Operator"] --> CLI["sentin8-cli"]
+    CLI -- "device flow (PKCE)" --> AUTH["Sentin8:Auth"]
+    CLI -- "sqlx direct (pre-identity only)" --> PG[("Platform DB")]
+    CLI -- "sqlx direct (init: per-vertical SQL)" --> VDB[("Vertical DBs")]
+    CLI -- "M2M/bearer (enroll, commands)" --> OWNERS["Owner services"]
+    CLI -- "HTTP/UDS" --> CAPT["Sentin8:Captain"]
+    REG["--print-registration JSON<br/>(per-repo service-registration.json)"] --> CLI
 ```
 
 ## 2. Runtime Architecture
@@ -74,9 +74,9 @@ graph LR
         SVC["<service> … (registry-declared)"]
         SEC["secrets …"]
     end
-    OP["operator"] -> PRE & POST
-    PRE ->|"direct SQL"| PG[("PostgreSQL")]
-    POST ->|"bearer/M2M"| API["owner APIs + captain"]
+    OP["operator"] --> PRE & POST
+    PRE -->|"direct SQL"| PG[("PostgreSQL")]
+    POST -->|"bearer/M2M"| API["owner APIs + captain"]
 ```
 
 Command families (see `README.md` §4): `db`, `vertical`, `captain`,
@@ -92,12 +92,12 @@ and routes it by captain state:
 
 ```mermaid
 flowchart TD
-    ARG["captain start arg (one comma-joined string)"] -> SPLIT["split → trim → canonicalize → drop empties"]
-    SPLIT ->|"empty list"| DEF["platform-core default<br/>(no SENTIN8_SERVICES export  - <br/>captain's unset-env default, <br/>)"]
-    SPLIT ->|"non-empty"| UP{"captain process<br/>up?"}
-    UP ->|"yes"| API["POST /v1/captain/start-services<br/>{service_types: [typed tokens]}<br/>(bearer / UDS peer-cred)"]
-    UP ->|"no"| COLD["export SENTIN8_SERVICES=joined list<br/>→ spawn captain (cold-boot<br/>allow-list, D6 tier spawn)"]
-    DEF -> COLD2["spawn captain<br/>(scope = platform-only default)"]
+    ARG["captain start arg (one comma-joined string)"] --> SPLIT["split → trim → canonicalize → drop empties"]
+    SPLIT -->|"empty list"| DEF["platform-core default<br/>(no SENTIN8_SERVICES export  - <br/>captain's unset-env default, <br/>)"]
+    SPLIT -->|"non-empty"| UP{"captain process<br/>up?"}
+    UP -->|"yes"| API["POST /v1/captain/start-services<br/>{service_types: [typed tokens]}<br/>(bearer / UDS peer-cred)"]
+    UP -->|"no"| COLD["export SENTIN8_SERVICES=joined list<br/>→ spawn captain (cold-boot<br/>allow-list, D6 tier spawn)"]
+    DEF --> COLD2["spawn captain<br/>(scope = platform-only default)"]
 ```
 
 - **API path (captain up)**: the SPLIT list is posted - the handler
@@ -155,7 +155,7 @@ forgotten after a reset:
 
 ```mermaid
 flowchart TD
-    CB["cold boot<br/>(captain down)"] -> DER["read the enrollment record<br/>captain:enrolled_fragments:sentin8<br/>(the platform fragment dirs<br/>the last enroll registered)"]
+    CB["cold boot<br/>(captain down)"] --> DER["read the enrollment record<br/>captain:enrolled_fragments:sentin8<br/>(the platform fragment dirs<br/>the last enroll registered)"]
     DER -->|"record present"| ENROLL["vertical enroll paths<br/>(RS §6 composable pass,<br/>idempotent: roles + pgm rows +<br/>Valkey ACL users + grant rows +<br/>policy sets + schedules + catalogs)"]
     DER -->|"no record (virgin tree,<br/>wiped Valkey)"| SKIP["skip silently<br/>(`make enroll` creates it)"]
     ENROLL -->|"ok"| SPAWN["spawn captain<br/>(boot allow-list rides)"]
