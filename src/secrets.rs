@@ -214,23 +214,47 @@ pub async fn run(command: SecretsCommand) -> anyhow::Result<()> {
             .map(|n| n.replace('/', "%2F").replace(' ', "%20"))
             .unwrap_or_default()
     };
-    let (method, path) = match action {
-        "GET" if name.is_none() => ("GET", "/v1/secrets".to_string()),
-        "GET" => ("GET", format!("/v1/secrets/{}", path_name(&name))),
+    // ENVIRONMENT: a secret belongs to an environment, and the operator may
+    // act in one other than their own. The service's plain routes take the
+    // environment from the caller's token alone, so a secret stored through
+    // them lands under the operator's own environment whatever was asked
+    // for. The ADMIN routes (the ones the console uses) take it from the
+    // request and allow an administrator to choose it, so every write goes
+    // there: a secret is created under the environment that was named.
+    let admin_body = |extra: serde_json::Value| -> serde_json::Value {
+        let mut v = extra;
+        if let Some(n) = name.as_deref() {
+            v["name"] = serde_json::json!(n);
+        }
+        v
+    };
+    let (method, path, body) = match action {
+        "GET" if name.is_none() => ("GET", "/v1/secrets".to_string(), body),
+        "GET" => ("GET", format!("/v1/secrets/{}", path_name(&name)), body),
         "READS" => (
             "GET",
             format!("/v1/secrets/{}/reads", path_name(&name)),
+            body,
         ),
-        "PUT" => ("PUT", format!("/v1/secrets/{}", path_name(&name))),
+        "PUT" => (
+            "POST",
+            "/v1/admin/secrets".to_string(),
+            Some(admin_body(body.unwrap_or_default())),
+        ),
         "ROTATE" => (
             "POST",
-            format!("/v1/secrets/{}/rotate", path_name(&name)),
+            "/v1/admin/secrets/rotate".to_string(),
+            Some(admin_body(body.unwrap_or_default())),
         ),
         "DELETE" => (
-            "DELETE",
-            format!("/v1/secrets/{}", path_name(&name)),
+            "POST",
+            format!(
+                "/v1/admin/secrets/{}/disable",
+                path_name(&name)
+            ),
+            None,
         ),
-        "RESOLVE" => ("POST", "/v1/secrets/resolve".to_string()),
+        "RESOLVE" => ("POST", "/v1/secrets/resolve".to_string(), body),
         _ => anyhow::bail!("internal: unknown action {action}"),
     };
 
