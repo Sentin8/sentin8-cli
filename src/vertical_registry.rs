@@ -4443,9 +4443,52 @@ async fn apply_sql_migrations(
             service_type  TEXT NOT NULL,
             version       INT NOT NULL,
             name          TEXT NOT NULL,
-            applied_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
-            PRIMARY KEY (vertical, service_type, version)
+            applied_at    TIMESTAMPTZ NOT NULL DEFAULT now()
         )"#,
+    )
+    .execute(pool)
+    .await?;
+
+    // The ledger records WHAT was applied, not just which version number the
+    // service happened to declare. A greenfield schema is edited in place
+    // (the platform rule is "change the CREATE TABLE and re-run init"), so a
+    // version-only ledger silENTLY skipped every edit: the operator ran
+    // `vertical init`, the tool reported success, and the new table was
+    // never created. `content_sha` closes that hole.
+    sqlx::query(
+        "ALTER TABLE sys.vertical_migrations ADD COLUMN IF NOT EXISTS content_sha TEXT",
+    )
+    .execute(pool)
+    .await?;
+    // Rows written before content tracking carry no hash. They record a body
+    // that WAS applied, so they are backfilled with a placeholder that can
+    // never equal a real digest - the file is simply re-applied once more
+    // (every statement is IF NOT EXISTS), and from then on the ledger is
+    // content-accurate.
+    sqlx::query(
+        "UPDATE sys.vertical_migrations
+            SET content_sha = 'legacy-' || version::text
+          WHERE content_sha IS NULL",
+    )
+    .execute(pool)
+    .await?;
+    // The primary key becomes (vertical, service_type, name, content_sha):
+    // one row per DISTINCT content, so a re-applied file records its new
+    // state without losing the history of what ran before.
+    sqlx::query(
+        r#"DO $$ BEGIN
+             IF EXISTS (
+                 SELECT 1 FROM pg_constraint
+                  WHERE conname = 'vertical_migrations_pkey'
+             ) THEN
+                 ALTER TABLE sys.vertical_migrations
+                   DROP CONSTRAINT vertical_migrations_pkey;
+             END IF;
+             ALTER TABLE sys.vertical_migrations
+               ADD CONSTRAINT vertical_migrations_pkey
+               PRIMARY KEY (vertical, service_type, name, content_sha);
+           EXCEPTION WHEN duplicate_object THEN NULL;
+           END $$;"#,
     )
     .execute(pool)
     .await?;
@@ -4460,14 +4503,26 @@ async fn apply_sql_migrations(
         let name = m.get("name").and_then(|v| v.as_str()).unwrap_or("");
         let sql = m.get("sql").and_then(|v| v.as_str()).unwrap_or("");
 
-        // Check if already applied.
+        // Identity is the CONTENT: the same body is never applied twice, and
+        // an edited body always is. The version stays as informational
+        // metadata (it no longer suppresses an edit).
+        let content_sha = format!(
+            "{:x}",
+            <sha2::Sha256 as sha2::Digest>::digest(
+                sql.replace(":'sentin8.domain'", ":'sentin8_domain'").as_bytes()
+            )
+        );
+
+        // Check if THIS content is already applied.
         let already = sqlx::query_scalar::<_, i64>(
             r#"SELECT COUNT(*) FROM sys.vertical_migrations
-               WHERE vertical = $1 AND service_type = $2 AND version = $3"#,
+               WHERE vertical = $1 AND service_type = $2 AND name = $3
+                 AND content_sha = $4"#,
         )
         .bind(vertical)
         .bind(service_type)
-        .bind(version)
+        .bind(name)
+        .bind(&content_sha)
         .fetch_one(pool)
         .await
         .unwrap_or(0);
@@ -4490,13 +4545,15 @@ async fn apply_sql_migrations(
 
         // Record the migration.
         sqlx::query(
-            r#"INSERT INTO sys.vertical_migrations (vertical, service_type, version, name)
-               VALUES ($1, $2, $3, $4)"#,
+            r#"INSERT INTO sys.vertical_migrations
+                 (vertical, service_type, version, name, content_sha)
+               VALUES ($1, $2, $3, $4, $5)"#,
         )
         .bind(vertical)
         .bind(service_type)
         .bind(version)
         .bind(name)
+        .bind(&content_sha)
         .execute(pool)
         .await?;
 
