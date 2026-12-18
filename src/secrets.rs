@@ -204,7 +204,7 @@ pub async fn run(command: SecretsCommand) -> anyhow::Result<()> {
     //
     // PATH SHAPES : the service routes are `/v1/secrets` (list) +
     // `/v1/secrets/{name}` (single path segment) - a name with a slash
-    // (`openfin8-eu/qwac-cert`) URL-ENCODES its separator (`%2F`) so the
+    // (`example-eu/qwac-cert`) URL-ENCODES its separator (`%2F`) so the
     // route still captures ONE segment which axum decodes back to the
     // slashed name (the same convention captain.rs uses for instance
     // keys). The nameless actions (`list`/`resolve`) carry NO empty final

@@ -183,7 +183,7 @@ flowchart TD
   `make enroll`. Two reasons, both structural. The platform's database is
   the only one this pass has a DSN for, so a vertical fragment would
   resolve its binary and then fail to reach its own database mid-boot
-  (observed: `email8:mta` migration stall aborting the whole pass and
+  (observed: `example:mta` migration stall aborting the whole pass and
   leaving the platform unenrolled). And vertical knowledge in the core
   boot is exactly what principles §4.14 forbids - one vertical's broken
   migration must never decide whether the platform starts.
@@ -299,7 +299,7 @@ namespace.
 - **The dev reset drops ALL data but re-initializes ONLY the platform core
   (boot scope from / RS §4.5.2)**:
   `dev-destroy.sh` is a FULL-TREE data reset - every non-template database
-  on the dev cluster is dropped: vertical databases (`bank8`, `hotel8`, …)
+  on the dev cluster is dropped: vertical databases (every vertical's own DB)
   first, enumerated vertically-agnostically from `pg_database` (the script
   never names a vertical, AGENTS rule 1), then the `sentin8` platform
   database is dropped and recreated. The platform database carries the

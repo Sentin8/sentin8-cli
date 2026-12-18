@@ -62,7 +62,7 @@ pub enum CaptainCommand {
         #[arg(long, env = "SENTIN8_CAPTAIN_LOCAL_IP")]
         local_ip: Option<String>,
         /// Comma-separated paths to external service catalog.json files
-        /// (e.g. `bank8/services/catalog.json,hotel8/services/catalog.json`).
+        /// (e.g. `example/services/catalog.json,example-pms/services/catalog.json`).
         /// Captain merges these into its built-in catalog so it knows how
         /// to spawn external domain services.
         #[arg(long, env = "SENTIN8_CAPTAIN_CATALOG_PATHS")]
@@ -1150,7 +1150,7 @@ async fn stop_captain_server(via_uds: bool, allow_fallback: bool) -> anyhow::Res
 /// This scans for any `target/(release|debug)/` binary processes and kills
 /// them (SIGTERM, wait 1s, SIGKILL). The pattern matches any service binary
 /// in the target directory - both platform (sentin8-*) and vertical
-/// (e.g. bank8-*, hotel8-*) - without hardcoding vertical names.
+/// (e.g. example-*, example-site-*) - without hardcoding vertical names.
 fn kill_orphan_processes() {
     let me = std::process::id();
     let pids: Vec<u32> = std::process::Command::new("pgrep")
@@ -2449,7 +2449,7 @@ mod scope_tests {
 
     #[test]
     fn canonicalizes_legacy_hyphen_and_alias_forms() {
-        // `bank8-payments-worker` → `bank8:payments:worker`, `:w` → `:worker`
+        // `example-payments-worker` → `example:payments:worker`, `:w` → `:worker`
         assert_eq!(
             parse_scope_list(Some("sentin8-auth,bank8-payments-worker,bank8:ledger:w")),
             vec!["sentin8:auth", "bank8:payments:worker", "bank8:ledger:worker"]

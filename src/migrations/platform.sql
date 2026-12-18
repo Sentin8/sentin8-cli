@@ -20,7 +20,7 @@
 -- producers publish events via `POST /v1/produce` (local outbox + produce
 -- API, §6.7) - no shared inbox table exists.
 --
--- Vertical databases (bank8, hotel8, …) are created by
+-- Vertical databases (every vertical's own DB) are created by
 -- `sentin8-cli vertical init` - this script never touches them
 -- (zero compile-time vertical knowledge, §4.14).
 

@@ -11,7 +11,7 @@
 //! array of `(display_name, sql_content)` pairs, sorted by service →
 //! filename for deterministic ordering.
 //!
-//! Vertical domains (bank8, hotel8, health8) ship their own SQL via
+//! Vertical domains ship their own SQL via
 //! their own CLI/migration tools - sentin8's CLI only handles sentin8
 //! platform migrations.
 

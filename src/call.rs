@@ -38,7 +38,7 @@ pub async fn execute(
     // Resolve by colon identity (architecture-principles.md §6.0): the
     // bare name maps to the platform identity `sentin8:{service}`, or an
     // exact/identity-suffix match in the runtime registry (e.g. `ledger`
-    // → `bank8:ledger`). The hostname comes from the registry `subdomain`
+    // → `example:ledger`). The hostname comes from the registry `subdomain`
     // column (DNS label) - never from the colon identity directly.
     // SAME resolution flow as commands.rs::resolve_service_url (design
     // §9.3): exact identity first, then the `:{service}` suffix - a bare

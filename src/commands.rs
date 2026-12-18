@@ -129,7 +129,7 @@ async fn resolve_service_url(command: &str) -> anyhow::Result<String> {
     // The command group maps to a service identity (architecture-principles
     // .md §6.0). For platform services the identity is `sentin8:{command}`
     // (e.g. `auth` → `sentin8:auth`); for vertical services it's
-    // `{vertical}:{command}` (e.g. `bank8:ledger`). We match exact identity
+    // `{vertical}:{command}` (e.g. `example:ledger`). We match exact identity
     // or identity suffix (`:command`), preferring the platform identity.
     let sentin8_domain =
         std::env::var("SENTIN8_DOMAIN").unwrap_or_else(|_| "local.sentin8.dev".to_string());

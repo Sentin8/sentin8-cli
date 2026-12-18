@@ -5,7 +5,7 @@
 
 //! Vertical registry - `sentin8-cli vertical enroll/unenroll`.
 //!
-//! Enrolls a vertical domain (bank8, hotel8, etc.) with the platform.
+//! Enrolls a vertical domain (a domain unit's own database) with the platform.
 //! Reads a `vertical-registry.json` file and:
 //!   1. Writes service domain mappings to `sentin8_domains` (for sys).
 //!   2. Writes cross-service endpoint URLs to Valkey (for captain to propagate
@@ -36,7 +36,7 @@ pub struct VerticalRegistry {
     /// What class of domain unit this registry describes (`sentin8/DESIGN.md`
     /// §1.1): `vertical` for a business sold into an external market, or
     /// `extension` for a domain that extends the operator's own operation
-    /// (Serv8). Absent means `vertical` - every unit enrolled before the
+    /// (Example). Absent means `vertical` - every unit enrolled before the
     /// distinction existed was a Vertical, so the default is the historically
     /// correct one and no existing registry has to change to keep working.
     ///
@@ -132,7 +132,7 @@ pub struct VerticalRegistry {
 /// Declarative Valkey ACL (`vertical-registry.json` `valkey` section).
 #[derive(Debug, Serialize, Deserialize)]
 pub struct RegistryValkeyAcl {
-    /// ACL user name (per vertical, e.g. `exchange8`).
+    /// ACL user name (per vertical, e.g. `example`).
     pub acl_user: String,
     /// Key patterns the vertical may touch (`~` patterns): its MemBus
     /// namespaces and control-plane bus streams.
@@ -237,7 +237,7 @@ pub struct RegistryTelemetryProperty {
     /// (`stat_emit::PROPERTY_SLUG` = the service short name -
     /// `service_type.rsplit(':')`).
     pub slug: String,
-    /// Human-facing property name (e.g. `Exchange8:OMS Telemetry`).
+    /// Human-facing property name (e.g. `Example: OMS Telemetry`).
     pub name: String,
 }
 
@@ -416,7 +416,7 @@ pub struct ConsentFlow {
     /// Glob patterns that trigger this consent flow (e.g. ["fdx:recipient:*"]).
     pub trigger_patterns: Vec<String>,
     /// The vertical service type that owns the consent UI (e.g.
-    /// "openfin8-ca").
+    /// "example-ca").
     pub service_type: String,
     /// Endpoint on the vertical service that returns the SDUI consent page
     /// definition (e.g. "/v1/auth/consent/ui").
@@ -944,7 +944,7 @@ fn load_registry_path(path: &str) -> anyhow::Result<VerticalRegistry> {
                 let reg = load_registry(&legacy.to_string_lossy())?;
                 return Ok(stamp(reg, p));
             }
-            // A GROUP ROOT (e.g. `serv8/`, whose services are separate repos):
+            // A GROUP ROOT (e.g. `example/`, whose services are separate repos):
             // the per-repo fragments are discovered by the caller, so the root
             // itself only contributes the group declarations. Returning a
             // declaration-only registry keeps this path working when the group
@@ -1164,7 +1164,7 @@ pub async fn register_with_fragments(
 
     // 2. (Removed) Cross-service endpoint URLs - no longer needed.
     // Services derive URLs themselves via sentin8::config::platform_domain()
-    // (e.g. `format!("https://{}", cfg.platform_domain("bank8:ledger"))`).
+    // (e.g. `format!("https://{}", cfg.platform_domain("example:ledger"))`).
     // The old `captain:vertical_endpoint:*` Valkey keys were never read by
     // any service - the code was dead data.
 
@@ -1213,7 +1213,7 @@ pub async fn register_with_fragments(
 
     // Domain-unit class (sentin8/DESIGN.md §1.1): `vertical` for a business
     // sold into an external market, `extension` for a domain that extends the
-    // operator's own operation (Serv8). Declared by the group's registration
+    // operator's own operation (Example). Declared by the group's registration
     // and applied to every row it enrolls; `vertical` is the default so rows
     // written before the distinction existed stay correctly classified.
     sqlx::query(
@@ -1484,7 +1484,7 @@ pub async fn register_with_fragments(
                         // The default is `{leaf}, {vertical}, public` - the
                         // vertical schema is SECOND so a vertical that hosts
                         // all its services' tables in one shared schema
-                        // (bank8: tables live in `bank8.ledger_products`, not
+                        // (example: tables live in `example.ledger_products`, not
                         // `ledger.*`) still resolves after a role recreation
                         // (the init.sql migration declaring the extended path
                         // is version-tracked and never re-runs).
@@ -1859,8 +1859,8 @@ pub async fn register_with_fragments(
     // Phase 1.6 - role search_path CONVERGENCE (post-migration): the
     // pre-loop fill above guesses `{leaf}, {vertical}, public` for a
     // fresh role, but many verticals name the service schema
-    // `{vertical}_{leaf}` (openfin8's `openfin8_ca`) or keep a legacy
-    // pre-rename name (`open_ca` for openfin8:us) - the fill's guessed
+    // `{vertical}_{leaf}` (example's `example_ca`) or keep a legacy
+    // pre-rename name (`open_ca` for example:us) - the fill's guessed
     // first segment then resolves to NOTHING and every unqualified query
     // 500s ("relation ... does not exist"). Each service's init.sql
     // ALTER ROLE carries the authoritative path, but that migration is
@@ -1868,7 +1868,7 @@ pub async fn register_with_fragments(
     // a fresh bootstrap, so the fill wins until the migration lands
     // (they agree only when it does land; a role created by a LATER
     // enroll for an already-applied migration keeps the fill's guess
-    // FOREVER - the openfin8 post-restart 500 class). Converge here,
+    // FOREVER - the example post-restart 500 class). Converge here,
     // after ALL migrations: keep a role's EXISTING path only when its
     // first segment is a live schema in this database; otherwise re-point
     // it at the schema that actually owns the service's tables - the
@@ -1921,13 +1921,13 @@ pub async fn register_with_fragments(
                     .unwrap_or_default();
                 // Candidate schema owners, most-specific first. The leaf
                 // schema BEFORE the bare vertical: a schema-per-service
-                // vertical (email8) owns its leaf tables in `store`, not
-                // the shared `email8`, and the pusher's unqualified
+                // vertical (example) owns its leaf tables in `store`, not
+                // the shared `example`, and the pusher's unqualified
                 // `FROM audit_journal` / `FROM outbox` resolves through the
-                // LEAF schema - resolving to `email8` first silently breaks
+                // LEAF schema - resolving to `example` first silently breaks
                 // every leaf-schema query ("relation audit_journal does not
-                // exist"). A single-schema vertical (bank8: tables in
-                // `bank8`) still resolves because neither `{vertical}_{leaf}`
+                // exist"). A single-schema vertical (example: tables in
+                // `example`) still resolves because neither `{vertical}_{leaf}`
                 // nor `{leaf}` exist there and the loop falls to `{vertical}`.
                 let candidates = [
                     format!("{}_{}", registry.vertical, leaf),
@@ -1953,8 +1953,8 @@ pub async fn register_with_fragments(
                 // Convergence is authoritative for a self-described service
                 // role: the correct path is `{owner}, {vertical}, public`.
                 // Skip ONLY when the role already leads with the resolved
-                // owner; a wrong-but-live first segment (e.g. `email8` for
-                // email8:store, whose leaf is `store`) is drift to repair,
+                // owner; a wrong-but-live first segment (e.g. `example` for
+                // example:store, whose leaf is `store`) is drift to repair,
                 // not a reason to bail. Deduplicate when owner == vertical.
                 let has_leaf = first == owner;
                 if has_leaf {
@@ -2187,8 +2187,8 @@ pub async fn register_with_fragments(
             }
             // Find the matching admin_ui entry for this service.
             // Match by exact service_type or by identity suffix (e.g.
-            // "bank8:ledger" matches admin_ui entry "service": "bank8:ledger"
-            // or "service": "ledger" with service_type "bank8:ledger").
+            // "example:ledger" matches admin_ui entry "service": "example:ledger"
+            // or "service": "ledger" with service_type "example:ledger").
             let svc_admin_ui = admin_ui_json.as_ref().and_then(|arr| {
                 arr.as_array().and_then(|a| {
                     a.iter().find(|entry| {
@@ -3152,7 +3152,7 @@ pub(crate) async fn upsert_registration_policies(
                 // reached only SYSTEM while the environments actually serving
                 // requests kept the text they were born with. The symptom is a
                 // permanent enforced-deny on an action the shipped policy
-                // permits (found by serv8-e2e: the corrected catalogue write
+                // permits (found by example-e2e: the corrected catalogue write
                 // policy sat at SYSTEM v84 while the staff env still ran v1).
                 //
                 // Same transaction as the SYSTEM upsert, so the single reload
@@ -3303,11 +3303,11 @@ async fn merge_into_captain(registry: &VerticalRegistry, registry_path: &str) {
     // BINARY RESOLUTION (the merge had been silently merging ZERO services
     // for every vertical): a registry entry that does NOT declare `binary`
     // carries the default = the service_type ITSELF (the colon identity,
-    // `openfin8:ca`) - no on-disk file is ever named with a colon, and the
+    // `example:ca`) - no on-disk file is ever named with a colon, and the
     // aggregate's vertical_root is a /tmp dir no fragment's target dir can
     // be found under (composable enroll writes the merged registry to
     // /tmp/sentin8-enroll-{vertical}.json). The on-disk binary is the DASH
-    // form (`openfin8-ca` - the crate's --bin name), the same identity the
+    // form (`example-ca` - the crate's --bin name), the same identity the
     // platform's catalog files declare. Resolution therefore retries the
     // dash form whenever the declared name is exactly the service_type.
     let entries: Vec<serde_json::Value> = registry
@@ -3385,7 +3385,7 @@ async fn merge_into_captain(registry: &VerticalRegistry, registry_path: &str) {
             // vertical start issued while captain was already running
             // (post-enroll restart) ran the binary with no `{V}_*_DATABASE_URL`
             // and the fail-fast panicked ("points at database 'sentin8'
-            // but owns 'bank8'"). Join the static file's declaration here so
+            // but owns 'example'"). Join the static file's declaration here so
             // the merged entry is spawn-complete regardless of which path
             // installed it.
             let catalog_file = vertical_root.join("services/catalog.json");
@@ -3421,7 +3421,7 @@ async fn merge_into_captain(registry: &VerticalRegistry, registry_path: &str) {
     // cached token 401s - enroll then SILENTLY skips the merge, captain's
     // runtime catalog loses the vertical, and every subsequent `captain
     // start <service>` fails with 'not in catalog' (incident 2026-09-09:
-    // bank8 enroll ran green but merge-catalog returned 401, `make start`
+    // example enroll ran green but merge-catalog returned 401, `make start`
     // skipped all 4 services).
     let (status, body): (reqwest::StatusCode, bytes::Bytes) =
         match crate::transport::CaptainTransport::resolve() {
@@ -3821,7 +3821,7 @@ async fn register_apps_from_dir(
                 .unwrap_or_else(|_| std::path::PathBuf::from("."))
                 .join(&app_dir)
         };
-        // Lexically collapse `..` chains (`sentin8-cli/../../bank8/…` →
+        // Lexically collapse `..` chains (`sentin8-cli/../../example/…` →
         // the real absolute): the stored key must be unambiguous to any
         // consumer regardless of ITS cwd. Pure text normalization (no FS
         // access) - safe on a not-yet-built dir.
@@ -4011,7 +4011,7 @@ async fn run_print_registration(
 ///   3. `root/<binary>` (last resort, returned even when absent so the caller
 ///      can report the exact path it tried).
 ///
-/// A colon identity (`bank8:ledger`, the value a fragment inherits when it
+/// A colon identity (`example:ledger`, the value a fragment inherits when it
 /// omits `binary`) is probed under its DASH on-disk name as well: no file is
 /// ever named with a colon.
 ///
@@ -4050,7 +4050,7 @@ fn resolve_binary_path(
     };
 
     // The on-disk name is the DASH form of a colon identity: a fragment that
-    // omits `binary` inherits the service_type (`bank8:ledger`), and no file is
+    // omits `binary` inherits the service_type (`example:ledger`), and no file is
     // ever named with a colon. Probe both names at every location, dash first
     // when the two differ, so the defaulted case cannot miss a built binary.
     let dash = binary.replace(':', "-");
@@ -4821,7 +4821,7 @@ async fn register_service_from_registration(
         // Clear THIS service's old actions (idempotent re-registration).
         // DELETE must be scoped by service_type - not just vertical - or a
         // later service with an empty action list wipes every earlier
-        // service's rows (incident 2026-09-02: bank8-payments-worker's
+        // service's rows (incident 2026-09-02: example-payments-worker's
         // empty section erased a vertical's fdx_consent_start, breaking the
         // BFF action proxy → FDX consent start 404).
         sqlx::query("DELETE FROM sys.service_actions WHERE vertical = $1 AND service_type = $2")
@@ -4900,6 +4900,34 @@ async fn register_service_from_registration(
             // discovery. The registry's fields are the source of truth
             // (workload names are inconsistent - some bare like
             // `ledger-audit`, some full identities).
+            //
+            // `service_name` is the WORKLOAD, and one workload can be granted
+            // by several services: `sentin8:cron` fires every service's
+            // internal schedule route, so payments grants it
+            // `payments:instructions:write`, lending `lending:schedules:write`
+            // and the ledger `ledger:schedules:write`. The row is one per
+            // workload, so its scopes are the UNION of every grant - a
+            // replacing upsert left only the last-enrolled service's scope,
+            // and every earlier service's schedule fire then answered
+            // `403 forbidden by policy`. The vertical/service_type stamp is
+            // the enrolling service's, unchanged.
+            let existing: Vec<String> = match sqlx::query_scalar::<_, Vec<String>>(
+                "SELECT allowed_scopes FROM auth.m2m_scope_grants WHERE service_name = $1",
+            )
+            .bind(workload)
+            .fetch_optional(pool)
+            .await
+            {
+                Ok(found) => found.unwrap_or_default(),
+                // The table has not been created yet on a fresh platform DB;
+                // the INSERT below answers the same warning rather than
+                // failing the enrollment.
+                Err(sqlx::Error::Database(db)) if db.message().contains("does not exist") => {
+                    Vec::new()
+                }
+                Err(e) => return Err(anyhow::anyhow!("m2m grant read '{workload}': {e}")),
+            };
+            let scopes = merge_scope_grants(existing, &scopes);
             match sqlx::query(
                 r#"INSERT INTO auth.m2m_scope_grants
                    (service_name, allowed_scopes, vertical, service_type)
@@ -4976,8 +5004,9 @@ async fn register_service_from_registration(
                     sentin8::auth::workload_registry::WorkloadRecord {
                         vertical: vertical.to_string(),
                         service_type: service_type.to_string(),
-                        scopes,
+                        scopes: scopes.clone(),
                         enabled: true,
+                        granted_by: [(service_type.to_string(), scopes)].into_iter().collect(),
                     },
                 ))
             })
@@ -5220,7 +5249,7 @@ fn derive_cli_commands_from_openapi(
 
             // Strip the vertical prefix from the tag to derive the command
             // group: `sentin8:ledger` → `ledger` (platform tags drop the
-            // `sentin8` segment), `bank8:ledger` → `ledger`. Colon identity
+            // `sentin8` segment), `example:ledger` → `ledger`. Colon identity
             // (architecture-principles.md §6.0) with legacy hyphen fallback.
             let command = if let Some((_, rest)) = tag.split_once(':') {
                 // `sentin8:auth` → `auth`; multi-segment tags take the
@@ -5427,7 +5456,7 @@ pub async fn unregister(vertical: &str) -> anyhow::Result<()> {
         .await?;
 
     // 4. Remove app listings owned by this vertical and app dir keys from Valkey.
-    // App slugs follow the pattern `{domain}-*` (e.g. `bank8-ebank`).
+    // App slugs follow the pattern `{domain}-*` (e.g. `example-ebank`).
     sqlx::query("DELETE FROM app.store_listings WHERE app_slug LIKE $1")
         .bind(format!("{}-%", vertical))
         .execute(&pool)
@@ -5571,6 +5600,27 @@ pub(crate) fn check_schedule_declarations(schedules: &serde_json::Value) -> anyh
         }
     }
     Ok(())
+}
+
+/// Merge one enrollment's declared scopes into a workload's existing grant.
+///
+/// `auth.m2m_scope_grants` holds one row per workload (`service_name`), and
+/// one workload can be granted by several services: `sentin8:cron` fires
+/// every service's `/v1/internal/schedules/run`, so each service that serves
+/// one grants it the scope its schedule route checks, while cron itself
+/// grants it its own produce scope. A replacing upsert left only the
+/// last-enrolled service's scope, and every earlier service's schedule fire
+/// then answered `403 forbidden by policy`. The grant is the union: order
+/// preserved, no duplicates, and a re-enroll of the same service is
+/// idempotent.
+pub(crate) fn merge_scope_grants(existing: Vec<String>, declared: &[String]) -> Vec<String> {
+    let mut merged = existing;
+    for scope in declared {
+        if !merged.contains(scope) {
+            merged.push(scope.clone());
+        }
+    }
+    merged
 }
 
 /// `--print-registration --section=schedules` output (SDD §2.4):
@@ -5858,5 +5908,64 @@ mod schedule_declaration_tests {
             "target_config": "not-json",
         }]);
         assert!(check_schedule_declarations(&bad).is_err());
+    }
+}
+
+#[cfg(test)]
+mod m2m_grant_merge_tests {
+    //! One workload, several granting services (TST-8).
+    //!
+    //! `sentin8:cron` is granted a service scope by every service whose
+    //! internal schedule route it fires. The grant row is one per workload,
+    //! so an enrollment must union its scopes into the existing grant rather
+    //! than replace it - a replace left only the last-enrolled service's
+    //! scope and every other schedule fire answered 403.
+
+    use super::merge_scope_grants;
+
+    fn s(items: &[&str]) -> Vec<String> {
+        items.iter().map(|i| i.to_string()).collect()
+    }
+
+    #[test]
+    fn a_new_grant_keeps_every_declared_scope() {
+        assert_eq!(
+            merge_scope_grants(Vec::new(), &s(&["a", "b"])),
+            s(&["a", "b"])
+        );
+    }
+
+    #[test]
+    fn a_second_services_scope_is_added_not_substituted() {
+        // One service enrolled first, a sibling second: both scopes survive.
+        let after_first = merge_scope_grants(Vec::new(), &s(&["alpha:instructions:write"]));
+        let after_second = merge_scope_grants(after_first, &s(&["alpha:schedules:write"]));
+        assert_eq!(
+            after_second,
+            s(&["alpha:instructions:write", "alpha:schedules:write"])
+        );
+    }
+
+    #[test]
+    fn a_third_service_and_cron_itself_all_accumulate() {
+        let mut grant = Vec::new();
+        for declared in [
+            s(&["alpha:instructions:write"]),
+            s(&["beta:schedules:write"]),
+            s(&["gamma:schedules:write"]),
+            s(&["sentin8:bus:produce"]),
+        ] {
+            grant = merge_scope_grants(grant, &declared);
+        }
+        assert_eq!(grant.len(), 4);
+        assert!(grant.contains(&"sentin8:bus:produce".to_string()));
+        assert!(grant.contains(&"gamma:schedules:write".to_string()));
+    }
+
+    #[test]
+    fn re_enrolling_the_same_service_is_idempotent() {
+        let once = merge_scope_grants(Vec::new(), &s(&["alpha:instructions:write"]));
+        let twice = merge_scope_grants(once.clone(), &s(&["alpha:instructions:write"]));
+        assert_eq!(once, twice);
     }
 }

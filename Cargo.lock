@@ -4192,7 +4192,6 @@ dependencies = [
  "sentin8-outbox",
  "sentin8-registration",
  "sentin8-sdui",
- "sentin8-secrets",
  "sentin8-service-discovery",
  "sentin8-shell",
  "sentin8-shield",
@@ -4516,21 +4515,6 @@ dependencies = [
  "serde",
  "serde_json",
  "utoipa",
-]
-
-[[package]]
-name = "sentin8-secrets"
-version = "1.0.0"
-dependencies = [
- "async-trait",
- "reqwest 0.12.28",
- "sentin8-m2m",
- "sentin8-middleware",
- "serde",
- "serde_json",
- "thiserror 1.0.69",
- "tracing",
- "uuid",
 ]
 
 [[package]]

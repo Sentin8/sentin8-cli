@@ -156,7 +156,7 @@ enum Commands {
     /// Resolves the service URL from the runtime registry and dispatches
     /// with the stored token. No registry entry needed. See §9.5.
     Call {
-        /// Service name (e.g. `auth`, `sys`, `bank8-ledger`).
+        /// Service name (e.g. `auth`, `sys`, `example-ledger`).
         service: String,
         /// HTTP method (GET, POST, PUT, DELETE, PATCH).
         method: String,
@@ -276,7 +276,7 @@ enum VerticalCommand {
     },
     /// Unenroll a vertical from the platform.
     Unenroll {
-        /// Vertical name to unenroll (e.g. "bank8").
+        /// Vertical name to unenroll (e.g. "example").
         vertical: String,
     },
 }

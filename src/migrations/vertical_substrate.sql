@@ -189,7 +189,7 @@ CREATE TABLE IF NOT EXISTS sys.vertical_services (
     exposure      TEXT NOT NULL DEFAULT 'internal',
     -- Domain-unit class (sentin8/DESIGN.md §1.1): `vertical` for a business
     -- sold into an external market, `extension` for a domain that extends the
-    -- operator's own operation (Serv8). Mirrored from the platform row by
+    -- operator's own operation (Example). Mirrored from the platform row by
     -- `replicate_registry_to_substrate`, so the replica DDL must carry it too
     -- or that upsert fails on a missing column - same rule as `exposure`.
     kind          TEXT NOT NULL DEFAULT 'vertical',
