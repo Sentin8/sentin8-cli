@@ -504,11 +504,7 @@ fn load_group_declarations(dir: &std::path::Path) -> anyhow::Result<Option<Strin
         .parent()
         .map(|p| p.join("vertical-registry.json"))
         .filter(|p| p.exists());
-    let path = if own.exists() {
-        Some(own)
-    } else {
-        parent
-    };
+    let path = if own.exists() { Some(own) } else { parent };
     let Some(path) = path else {
         return Ok(None);
     };
@@ -2553,16 +2549,16 @@ pub async fn register_with_fragments(
     // `path` may be a synthesized temp aggregate with no composition
     // directory).
     for f in fragments {
-        let published = publish_composition_fragments(
-            &registry.vertical,
-            std::slice::from_ref(f),
-            &pool,
-        )
-        .await
-        .map_err(|e| {
-            eprintln!("  WARNING: composition fragment '{}' not published: {e}", f.app_slug);
-            e
-        });
+        let published =
+            publish_composition_fragments(&registry.vertical, std::slice::from_ref(f), &pool)
+                .await
+                .map_err(|e| {
+                    eprintln!(
+                        "  WARNING: composition fragment '{}' not published: {e}",
+                        f.app_slug
+                    );
+                    e
+                });
         if published.is_ok() {
             println!("  Published composition fragment for '{}'", f.app_slug);
         }
@@ -3510,10 +3506,7 @@ async fn merge_into_captain(registry: &VerticalRegistry, registry_path: &str) {
 /// fragments enrolls like any other). Malformed content: a warning, not
 /// a failure - a broken fragment must not block enrolling the vertical's
 /// services, and the absence of published rows means no app presence.
-fn load_composition_fragments(
-    path: &std::path::Path,
-    vertical: &str,
-) -> Vec<CompositionFragment> {
+fn load_composition_fragments(path: &std::path::Path, vertical: &str) -> Vec<CompositionFragment> {
     let _ = vertical;
     // The fragments live in the VERTICAL ROOT's `composition/` directory.
     // Enroll accepts any mix of repo dirs and aggregate files, so check
@@ -3564,8 +3557,7 @@ fn load_composition_fragments(
                                     frags.push(fr);
                                 }
                             }
-                        } else if let Some(arr) =
-                            v.get("app_fragments").and_then(|a| a.as_array())
+                        } else if let Some(arr) = v.get("app_fragments").and_then(|a| a.as_array())
                         {
                             for f in arr {
                                 if let Ok(fr) =
@@ -4455,11 +4447,9 @@ async fn apply_sql_migrations(
     // version-only ledger silENTLY skipped every edit: the operator ran
     // `vertical init`, the tool reported success, and the new table was
     // never created. `content_sha` closes that hole.
-    sqlx::query(
-        "ALTER TABLE sys.vertical_migrations ADD COLUMN IF NOT EXISTS content_sha TEXT",
-    )
-    .execute(pool)
-    .await?;
+    sqlx::query("ALTER TABLE sys.vertical_migrations ADD COLUMN IF NOT EXISTS content_sha TEXT")
+        .execute(pool)
+        .await?;
     // Rows written before content tracking carry no hash. They record a body
     // that WAS applied, so they are backfilled with a placeholder that can
     // never equal a real digest - the file is simply re-applied once more
@@ -4509,7 +4499,8 @@ async fn apply_sql_migrations(
         let content_sha = format!(
             "{:x}",
             <sha2::Sha256 as sha2::Digest>::digest(
-                sql.replace(":'sentin8.domain'", ":'sentin8_domain'").as_bytes()
+                sql.replace(":'sentin8.domain'", ":'sentin8_domain'")
+                    .as_bytes()
             )
         );
 
@@ -5519,6 +5510,69 @@ pub(crate) async fn upsert_registration_event_triggers(
     Ok(())
 }
 
+/// Reject a schedule declaration cron cannot call as written.
+///
+/// Cron posts to `{baseUrl}{internalPath}/schedules/run`, so `internalPath`
+/// is a PREFIX: a declaration that spells the full route (`.../schedules/run`)
+/// doubles the suffix, and one that names a `/trigger` route addresses a path
+/// cron never calls. Either way every fire lands on a 404 while the schedule
+/// looks correctly declared. The SDK refuses both at `--print-registration`
+/// (`check_schedules`, sdk-v1.0.11); this repeats the check at the one point
+/// every service's declaration reaches regardless of the SDK tag it pins.
+///
+/// The expression must be 5-field (cron's parser, `minute hour day month
+/// weekday`); a 6-field spelling with a leading seconds column is refused
+/// rather than silently accepted and mis-parsed.
+pub(crate) fn check_schedule_declarations(schedules: &serde_json::Value) -> anyhow::Result<()> {
+    let Some(arr) = schedules.as_array() else {
+        return Ok(());
+    };
+    for entry in arr {
+        let schedule_type = entry
+            .get("schedule_type")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let cron_expression = entry
+            .get("cron_expression")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        if !cron_expression.is_empty() && cron_expression.split_whitespace().count() != 5 {
+            anyhow::bail!(
+                "schedule `{schedule_type}` declares cron expression `{cron_expression}`, \
+                 which is not 5-field (cron parses `minute hour day month weekday`); \
+                 drop the seconds column or the year field."
+            );
+        }
+        let Some(fragment) = entry.get("target_config").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let Ok(parsed) = serde_json::from_str::<serde_json::Value>(fragment) else {
+            anyhow::bail!(
+                "schedule `{schedule_type}` declares a target_config that is not JSON: {fragment}"
+            );
+        };
+        let Some(path) = parsed.get("internalPath").and_then(|v| v.as_str()) else {
+            // Absent is legal: cron defaults the prefix to `/v1/internal`.
+            continue;
+        };
+        if path.ends_with("/schedules/run") {
+            anyhow::bail!(
+                "schedule `{schedule_type}` declares internalPath `{path}`, but cron appends \
+                 `/schedules/run` itself and would post to `{path}/schedules/run`. \
+                 Declare the prefix instead: strip `/schedules/run`."
+            );
+        }
+        if path.trim_end_matches('/').ends_with("/trigger") {
+            anyhow::bail!(
+                "schedule `{schedule_type}` declares internalPath `{path}`, but cron posts to \
+                 `{{internalPath}}/schedules/run` and never to a /trigger route. \
+                 Serve `POST {path}/schedules/run` and declare `{path}`."
+            );
+        }
+    }
+    Ok(())
+}
+
 /// `--print-registration --section=schedules` output (SDD §2.4):
 /// declarative recurring schedules (`ScheduleDecl`) provisioned into
 /// `cron.schedules` (platform DB - cron is a platform service serving the
@@ -5533,7 +5587,11 @@ pub(crate) async fn upsert_registration_schedules(
     subdomain: &str,
     schedules: Option<&serde_json::Value>,
 ) -> anyhow::Result<()> {
-    let Some(arr) = schedules.and_then(|v| v.as_array()) else {
+    let Some(declared) = schedules else {
+        return Ok(());
+    };
+    check_schedule_declarations(declared).map_err(|e| anyhow::anyhow!("{service}: {e}"))?;
+    let Some(arr) = declared.as_array() else {
         return Ok(());
     };
     if arr.is_empty() {
@@ -5732,5 +5790,73 @@ mod binary_resolution_tests {
             .map(|d| d.as_nanos())
             .unwrap_or(0);
         format!("{nanos}-{}", std::process::id())
+    }
+}
+
+#[cfg(test)]
+mod schedule_declaration_tests {
+    //! The enroll-time schedule guard (PLAT-1).
+    //!
+    //! Cron posts to `{baseUrl}{internalPath}/schedules/run`, so the
+    //! declaration must carry a bare prefix and a 5-field expression. Both
+    //! mistakes are silent at runtime (every fire 404s), so they are refused
+    //! here, at the one point every service's declaration passes.
+
+    use super::check_schedule_declarations;
+    use serde_json::json;
+
+    fn decl(internal_path: &str, cron: &str) -> serde_json::Value {
+        json!([{
+            "schedule_type": "probe-sweep",
+            "cron_expression": cron,
+            "timezone": "UTC",
+            "target_config": format!(r#"{{"internalPath": "{internal_path}"}}"#),
+            "max_retries": 3,
+        }])
+    }
+
+    #[test]
+    fn a_bare_prefix_and_five_field_expression_pass() {
+        assert!(check_schedule_declarations(&decl("/v1/internal", "15 3 * * *")).is_ok());
+    }
+
+    #[test]
+    fn an_absent_internal_path_passes() {
+        let none = json!([{ "schedule_type": "s", "cron_expression": "0 3 * * *" }]);
+        assert!(check_schedule_declarations(&none).is_ok());
+    }
+
+    #[test]
+    fn the_full_route_is_refused() {
+        let err = check_schedule_declarations(&decl("/v1/internal/schedules/run", "0 3 * * *"))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("Declare the prefix instead"), "{err}");
+    }
+
+    #[test]
+    fn a_trigger_route_is_refused() {
+        let err = check_schedule_declarations(&decl("/v1/internal/trigger", "0 3 * * *"))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("/trigger"), "{err}");
+    }
+
+    #[test]
+    fn a_six_field_expression_is_refused() {
+        let err = check_schedule_declarations(&decl("/v1/internal", "0 */15 * * * *"))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("not 5-field"), "{err}");
+    }
+
+    #[test]
+    fn a_non_json_target_config_is_refused() {
+        let bad = json!([{
+            "schedule_type": "s",
+            "cron_expression": "0 3 * * *",
+            "target_config": "not-json",
+        }]);
+        assert!(check_schedule_declarations(&bad).is_err());
     }
 }
