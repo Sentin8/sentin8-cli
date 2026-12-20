@@ -35,6 +35,7 @@ mod auth;
 mod call;
 #[allow(dead_code)]
 mod captain;
+mod command_center;
 mod commands;
 #[allow(dead_code)]
 mod config;
@@ -43,11 +44,11 @@ mod db;
 mod func;
 #[allow(dead_code)]
 mod infra;
+mod registration;
 #[allow(dead_code)]
 mod secrets;
 #[allow(dead_code)]
 mod transport;
-mod registration;
 mod vertical_registry;
 
 use clap::{Parser, Subcommand};
@@ -152,6 +153,17 @@ enum Commands {
     // surface, CLI DESIGN §9) - the variant name mirrors it by contract.
     #[allow(clippy::enum_variant_names)]
     ListCommands,
+    /// Discover registered operations for the explicitly selected environment.
+    Discover {
+        /// Environment UUID bound to the signed-in session.
+        #[arg(long)]
+        env: uuid::Uuid,
+    },
+    /// AI-assisted tenant environment command center.
+    Ai {
+        #[command(subcommand)]
+        command: AiCommand,
+    },
     /// Generic service passthrough - `call <service> <method> <path>`.
     /// Resolves the service URL from the runtime registry and dispatches
     /// with the stored token. No registry entry needed. See §9.5.
@@ -189,6 +201,134 @@ enum Commands {
         /// Field/path/query arguments as --key=value pairs.
         #[arg(allow_hyphen_values = true)]
         fields: Vec<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum AiCommand {
+    /// Open or resume a multi-turn Command conversation.
+    Chat {
+        #[arg(long)]
+        env: uuid::Uuid,
+        #[arg(long)]
+        org: Option<uuid::Uuid>,
+        #[arg(long, default_value = "main")]
+        deployment: String,
+        #[arg(long)]
+        blueprint: Option<std::path::PathBuf>,
+        #[arg(long)]
+        model: String,
+        #[arg(long)]
+        resume: Option<uuid::Uuid>,
+        #[arg(long)]
+        message: Option<String>,
+    },
+    /// Freeze an accepted conversation revision into a plan.
+    Plan {
+        #[arg(long)]
+        env: uuid::Uuid,
+        #[arg(long)]
+        chat: uuid::Uuid,
+        #[arg(long)]
+        revision: i64,
+    },
+    /// Explicitly approve or reject an exact plan digest.
+    Approve {
+        #[arg(long)]
+        env: uuid::Uuid,
+        #[arg(long)]
+        plan: uuid::Uuid,
+        #[arg(long)]
+        digest: String,
+        #[arg(long, default_value = "approved")]
+        decision: String,
+    },
+    /// Apply and verify every ordered step for an approved plan digest.
+    Apply {
+        #[arg(long)]
+        env: uuid::Uuid,
+        #[arg(long)]
+        plan: uuid::Uuid,
+        #[arg(long)]
+        digest: String,
+    },
+    /// Show a durable run state.
+    Status {
+        #[arg(long)]
+        env: uuid::Uuid,
+        #[arg(long)]
+        run: uuid::Uuid,
+    },
+    /// Execute one server-generated run step.
+    Step {
+        #[arg(long)]
+        env: uuid::Uuid,
+        #[arg(long)]
+        run: uuid::Uuid,
+        #[arg(long)]
+        position: i32,
+    },
+    /// Reconcile one unknown step through owner read-back.
+    Resume {
+        #[arg(long)]
+        env: uuid::Uuid,
+        #[arg(long)]
+        run: uuid::Uuid,
+        #[arg(long)]
+        position: i32,
+    },
+    /// Verify the configured state through every owner's read-back.
+    Verify {
+        #[arg(long)]
+        env: uuid::Uuid,
+        #[arg(long)]
+        run: uuid::Uuid,
+    },
+    /// Execute one explicitly human-invocable owner operation.
+    Operation {
+        #[arg(long)]
+        env: uuid::Uuid,
+        #[arg(long)]
+        id: String,
+        #[arg(long, default_value = "{}")]
+        body: String,
+    },
+    /// Create an organization and first environment through Command.
+    Build {
+        #[arg(long)]
+        host_env: uuid::Uuid,
+        #[arg(long)]
+        org_slug: String,
+        #[arg(long)]
+        org_name: String,
+        #[arg(long)]
+        env_slug: String,
+        #[arg(long)]
+        env_name: String,
+    },
+    /// Export a redacted, digest-bound environment blueprint.
+    Export {
+        #[arg(long)]
+        env: uuid::Uuid,
+        #[arg(long)]
+        chat: uuid::Uuid,
+    },
+    /// Promote an export with explicit destination bindings.
+    Promote {
+        #[arg(long)]
+        env: uuid::Uuid,
+        #[arg(long)]
+        org: uuid::Uuid,
+        #[arg(long)]
+        deployment: String,
+        #[arg(long)]
+        organization: String,
+        #[arg(long)]
+        environment: String,
+        #[arg(long)]
+        export: std::path::PathBuf,
+        #[arg(long)]
+        bindings: std::path::PathBuf,
     },
 }
 
@@ -416,6 +556,76 @@ async fn main() -> anyhow::Result<()> {
         Commands::ListCommands => {
             commands::list_commands().await?;
         }
+        Commands::Discover { env } => {
+            commands::discover_environment_operations(env).await?;
+        }
+        Commands::Ai { command } => match command {
+            AiCommand::Chat {
+                env,
+                org,
+                deployment,
+                blueprint,
+                model,
+                resume,
+                message,
+            } => {
+                command_center::chat(env, org, deployment, blueprint, model, resume, message)
+                    .await?;
+            }
+            AiCommand::Plan {
+                env,
+                chat,
+                revision,
+            } => command_center::plan(env, chat, revision).await?,
+            AiCommand::Approve {
+                env,
+                plan,
+                digest,
+                decision,
+            } => command_center::approve(env, plan, digest, decision).await?,
+            AiCommand::Apply { env, plan, digest } => {
+                command_center::apply(env, plan, digest).await?
+            }
+            AiCommand::Status { env, run } => command_center::status(env, run).await?,
+            AiCommand::Step { env, run, position } => {
+                command_center::execute_step(env, run, position).await?
+            }
+            AiCommand::Resume { env, run, position } => {
+                command_center::resume_step(env, run, position).await?
+            }
+            AiCommand::Verify { env, run } => command_center::verify(env, run).await?,
+            AiCommand::Operation { env, id, body } => {
+                command_center::operation(env, id, serde_json::from_str(&body)?).await?
+            }
+            AiCommand::Build {
+                host_env,
+                org_slug,
+                org_name,
+                env_slug,
+                env_name,
+            } => command_center::build(host_env, org_slug, org_name, env_slug, env_name).await?,
+            AiCommand::Export { env, chat } => command_center::export(env, chat).await?,
+            AiCommand::Promote {
+                env,
+                org,
+                deployment,
+                organization,
+                environment,
+                export,
+                bindings,
+            } => {
+                command_center::promote(
+                    env,
+                    org,
+                    deployment,
+                    organization,
+                    environment,
+                    export,
+                    bindings,
+                )
+                .await?
+            }
+        },
         Commands::Call {
             service,
             method,
@@ -424,7 +634,15 @@ async fn main() -> anyhow::Result<()> {
             env,
             headers,
         } => {
-            call::execute(&service, &method, &path, body.as_deref(), env.as_deref(), &headers).await?;
+            call::execute(
+                &service,
+                &method,
+                &path,
+                body.as_deref(),
+                env.as_deref(),
+                &headers,
+            )
+            .await?;
         }
         Commands::Do {
             command,

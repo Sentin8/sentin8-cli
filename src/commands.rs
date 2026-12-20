@@ -187,6 +187,75 @@ pub async fn list_commands() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Print the Sys operation catalog for an explicitly selected environment.
+///
+/// # Examples
+///
+/// ```text
+/// sentin8-cli discover --env 00000000-0000-0000-0000-000000000002
+/// ```
+///
+/// # Errors
+///
+/// Returns an error if the target is nil, authentication fails, or Sys does
+/// not return a successful JSON catalog response.
+pub async fn discover_environment_operations(env_id: uuid::Uuid) -> anyhow::Result<()> {
+    anyhow::ensure!(!env_id.is_nil(), "an explicit environment UUID is required");
+    let _ = dotenvy::dotenv();
+    let config = sentin8::config::Sentin8Config::from_env();
+    let host = config.platform_domain("sentin8:command");
+    let token = auth::get_valid_token().await?;
+    let catalog: serde_json::Value = auth::verified_https_client()
+        .get(format!("https://{host}/v1/environment-operations"))
+        .query(&[("env_id", env_id)])
+        .bearer_auth(token)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    validate_catalog_target(env_id, &catalog)?;
+    println!("{}", serde_json::to_string_pretty(&catalog)?);
+    Ok(())
+}
+
+fn validate_catalog_target(env_id: uuid::Uuid, catalog: &serde_json::Value) -> anyhow::Result<()> {
+    let parse_id = |field: &str| {
+        catalog
+            .get(field)
+            .and_then(serde_json::Value::as_str)
+            .and_then(|value| uuid::Uuid::parse_str(value).ok())
+    };
+    anyhow::ensure!(
+        parse_id("env_id") == Some(env_id),
+        "catalog environment mismatch"
+    );
+    anyhow::ensure!(
+        parse_id("org_id").is_some_and(|id| !id.is_nil())
+            && catalog
+                .get("operations")
+                .is_some_and(serde_json::Value::is_array),
+        "invalid operation catalog response"
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn operation_catalog_requires_a_matching_target_even_when_empty() {
+    let env_id = uuid::Uuid::from_u128(42);
+    let mut catalog = serde_json::json!({
+        "env_id": env_id,
+        "org_id": uuid::Uuid::from_u128(24),
+        "operations": [],
+    });
+    assert!(validate_catalog_target(env_id, &catalog).is_ok());
+    assert!(validate_catalog_target(uuid::Uuid::from_u128(43), &catalog).is_err());
+    catalog["org_id"] = serde_json::Value::Null;
+    assert!(validate_catalog_target(env_id, &catalog).is_err());
+    assert!(validate_catalog_target(env_id, &serde_json::json!([])).is_err());
+}
+
 /// Execute a declarative command: `sentin8-cli <command> <subcommand> <action> [args]`.
 ///
 /// `field_args` is a map of `--field value` pairs from the command line.

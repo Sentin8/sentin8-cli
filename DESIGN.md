@@ -48,6 +48,32 @@ graph TD
 
 ## 3. Data Model - what the CLI writes
 
+### Tenant environment blueprint input
+
+```mermaid
+graph LR
+  Input["JSON blueprint"] -->|"parse_json"| Parser["Envelope validation"]
+  Parser -->|"Supported version, target and qualified identifiers"| Blueprint["Validated in-memory blueprint"]
+  Parser -->|"Malformed or unsupported input"| Error["Validation error"]
+```
+
+`EnvironmentBlueprint::parse_json` validates the version, explicit target,
+service and operation identifiers, role keys, and rule declarations. It
+rejects unknown envelope fields and duplicate named entries. Service settings
+are opaque to envelope validation. Serialization keeps an omitted service flag
+absent; an explicit `false` survives round trips and `null` is rejected.
+This library API persists nothing, calls no
+owner, and cannot establish effective access or readiness.
+
+The library also compares explicit service flags with a caller-supplied snapshot
+for the exact blueprint target. It reports changed flags in service key order
+and rejects unknown current state. It cannot produce an executable plan or
+attest that the caller supplied fresh, owner-authorized state.
+
+The in-memory draft transition accepts a validated candidate at the expected
+revision and rejects target changes or omitted accepted declarations. This
+check has no storage, network, or authorization effects.
+
 The CLI owns **no tables of its own**; it is the provisioning WRITER for:
 
 | Target | Written by | Idempotency |
@@ -61,6 +87,20 @@ The CLI owns **no tables of its own**; it is the provisioning WRITER for:
 | Operator device tokens | local credential store (user-scoped) | rotate on refresh |
 
 ## 4. API/Command Surface
+
+Enrollment validates `x-sentin8-environment-operation` declarations before
+writing the declaring service's registry row. Validation checks ownership,
+declared scopes, reference resolution and required planning fields. The
+validated set replaces that owner's rows in `sys.environment_operation_contracts`
+on enrollment, including removal of declarations no longer present. Normal
+OpenAPI operations do not become command-center declarations automatically.
+
+`discover --env <uuid>` sends the signed-in bearer to
+`GET /v1/environment-operations` on the deployment-derived Sys host. The
+environment is mandatory; the command neither falls back to a default target
+nor reads registry tables. It checks that the JSON response identifies the
+requested environment before displaying it. The response carries no authority to
+dispatch an operation.
 
 ```mermaid
 graph LR

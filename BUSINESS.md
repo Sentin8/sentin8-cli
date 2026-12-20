@@ -56,6 +56,15 @@ The business value it delivers:
 
 ## 3. Business Capabilities
 
+Enrollment rejects incomplete or misattributed environment operation
+declarations. An ordinary documented endpoint is not automatically eligible
+for tenant configuration or AI drafting.
+
+The AI command group lets a signed-in operator chat, review, approve, apply,
+recover, verify, export, promote, and invoke explicitly exposed operations in
+Sentin8:Command. The discovery command lists operation summaries without performing them.
+Results for a different environment are rejected.
+
 | Capability | Business rule |
 |---|---|
 | Two bootstrap states | The platform is either uninitialized (superuser DSN works) or initialized (every CLI action requires the signed-in operator); `db bootstrap` refuses to run twice - a reset is a development-only, guarded operation |
@@ -142,6 +151,14 @@ SSE/HTTP status streams from captain (upgrade/startup/shutdown progress).
    operator.
 
 ## 10. Open Business Questions
+
+Tenant environment blueprint validation is a library capability only. It
+does not provide an operator workflow to plan, approve, or apply a change.
+Leaving a service flag unspecified is distinct from requesting a disable.
+Comparing requested flags against a snapshot reports only changes; unknown
+current state is an error rather than a proposed toggle.
+Checking a draft revision cannot switch environments or silently drop accepted
+configuration. The library check does not constitute chat, approval, or apply.
 
 - Packaged-install (deb) enrollment flows land with the packaged-install rollout.
 - Remote-machine enrollment convenience (drive a fresh machine's enroll

@@ -46,6 +46,13 @@ graph TD
 
 ## 4. Key Commands
 
+`sentin8-cli ai chat` opens or resumes the multi-turn Command conversation.
+`ai plan`, `ai approve`, `ai apply`, `ai step`, `ai resume`, `ai verify`,
+`ai operation`, `ai export`, and `ai promote` cover explicit workflow actions.
+`sentin8-cli discover --env <uuid>` lists registered operations for the
+environment bound to the signed-in session. The JSON output identifies that
+target even when there are no operations. It makes no changes.
+
 ```bash
 sentin8-cli db bootstrap              # platform roles + schemas + grants
                                       # (refuses when already initialized; run
@@ -74,6 +81,13 @@ Each step is individually re-runnable: a failed step is retried by running
 the same command again, never by starting over.
 
 ## 5. Notes
+
+Enrollment checks explicitly declared environment operation contracts in
+owner OpenAPI documents. The check does not execute an operation.
+
+The CLI library validates JSON tenant environment blueprints, checks draft
+revisions, and compares requested service flags against a supplied snapshot.
+These operations do not resolve a tenant or call an owner service.
 
 `migrations/platform.sql` lives here - the cluster-wide role and
 platform-schema definitions the whole tree depends on. See `DESIGN.md`

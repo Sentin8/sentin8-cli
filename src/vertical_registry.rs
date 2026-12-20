@@ -4579,6 +4579,10 @@ async fn register_service_from_registration(
         .get("service_type")
         .and_then(|v| v.as_str())
         .ok_or_else(|| anyhow::anyhow!("missing service_type in registration output"))?;
+    let operation_contracts = match openapi_json {
+        Some(openapi) => validate_environment_operations(openapi, vertical, service_type)?,
+        None => Vec::new(),
+    };
     let subdomain = service_json
         .get("subdomain")
         .and_then(|v| v.as_str())
@@ -4601,6 +4605,7 @@ async fn register_service_from_registration(
     };
 
     // Upsert into sentin8_vertical_services.
+    let mut registry_tx = pool.begin().await?;
     sqlx::query(
         r#"INSERT INTO sys.vertical_services
                (vertical, service_type, subdomain, health_path, admin_ui, exposure, kind)
@@ -4619,8 +4624,32 @@ async fn register_service_from_registration(
     .bind(admin_ui_json)
     .bind(exposure)
     .bind(kind)
-    .execute(pool)
+    .execute(&mut *registry_tx)
     .await?;
+    sqlx::query(
+        "DELETE FROM sys.environment_operation_contracts WHERE vertical = $1 AND service_type = $2",
+    )
+    .bind(vertical)
+    .bind(service_type)
+    .execute(&mut *registry_tx)
+    .await?;
+    for contract in operation_contracts {
+        sqlx::query(
+            r#"INSERT INTO sys.environment_operation_contracts
+                (vertical, service_type, operation_id, openapi_operation_id, method, path, declaration)
+                VALUES ($1, $2, $3, $4, $5, $6, $7)"#,
+        )
+        .bind(vertical)
+        .bind(service_type)
+        .bind(contract.id)
+        .bind(contract.openapi_id)
+        .bind(contract.method)
+        .bind(contract.path)
+        .bind(contract.declaration)
+        .execute(&mut *registry_tx)
+        .await?;
+    }
+    registry_tx.commit().await?;
 
     // Upsert admin scopes.
     //
@@ -5172,6 +5201,305 @@ async fn register_service_from_registration(
     Ok(())
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EnvironmentOperationDeclaration {
+    version: u32,
+    id: String,
+    exposure: EnvironmentOperationExposure,
+    target_scopes: Vec<EnvironmentOperationTarget>,
+    scope: String,
+    ai_draft_visible: bool,
+    planning: Option<EnvironmentOperationPlanning>,
+}
+
+#[derive(Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum EnvironmentOperationExposure {
+    DiscoveryOnly,
+    HumanInvocable,
+    ConfigurationPlannable,
+}
+
+#[derive(Deserialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "snake_case")]
+enum EnvironmentOperationTarget {
+    Deployment,
+    Organization,
+    Environment,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EnvironmentOperationPlanning {
+    request_schema: serde_json::Map<String, serde_json::Value>,
+    result_schema: serde_json::Map<String, serde_json::Value>,
+    resource_identity: String,
+    dependencies: Vec<String>,
+    risk: String,
+    approval: String,
+    preflight: String,
+    read_back: String,
+    concurrency: String,
+    replay: String,
+    verification: String,
+}
+
+struct ValidatedEnvironmentOperation<'spec> {
+    id: String,
+    openapi_id: &'spec str,
+    method: &'static str,
+    path: &'spec str,
+    declaration: serde_json::Value,
+}
+
+fn validate_environment_operations<'spec>(
+    openapi: &'spec serde_json::Value,
+    vertical: &str,
+    service_type: &str,
+) -> anyhow::Result<Vec<ValidatedEnvironmentOperation<'spec>>> {
+    use anyhow::{ensure, Context};
+    use std::collections::{HashMap, HashSet};
+
+    let Some(paths) = openapi.get("paths").and_then(serde_json::Value::as_object) else {
+        return Ok(Vec::new());
+    };
+    let mut documented = HashMap::new();
+    let mut declarations = Vec::new();
+    for (path, item) in paths {
+        for method in [
+            "get", "post", "put", "patch", "delete", "head", "options", "trace",
+        ] {
+            let Some(operation) = item.get(method) else {
+                continue;
+            };
+            if let Some(id) = operation
+                .get("operationId")
+                .and_then(serde_json::Value::as_str)
+            {
+                documented.entry(id).or_insert_with(Vec::new).push(method);
+            }
+            if let Some(extension) = operation.get("x-sentin8-environment-operation") {
+                let declaration: EnvironmentOperationDeclaration =
+                    serde_json::from_value(extension.clone()).with_context(|| {
+                        format!("invalid environment operation on {method} {path}")
+                    })?;
+                declarations.push((path, method, operation, extension, declaration));
+            }
+        }
+    }
+
+    let mut ids = HashSet::new();
+    let mut accepted = Vec::new();
+    for (path, method, operation, extension, declaration) in declarations {
+        let id = declaration.id.as_str();
+        let mut resolved_declaration = extension.clone();
+        let operation_id = operation
+            .get("operationId")
+            .and_then(serde_json::Value::as_str)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| anyhow::anyhow!("missing OpenAPI operationId for {id}"))?;
+        ensure!(
+            declaration.version == 1,
+            "unsupported environment operation version: {id}"
+        );
+        ensure!(
+            service_type
+                .split_once(':')
+                .is_some_and(|(namespace, service)| {
+                    namespace == vertical && operation_slug(namespace) && operation_slug(service)
+                })
+                && id
+                    .strip_prefix(service_type)
+                    .and_then(|suffix| suffix.strip_prefix(':'))
+                    .and_then(|suffix| suffix.split_once(':'))
+                    .is_some_and(
+                        |(resource, action)| operation_slug(resource) && operation_slug(action)
+                    ),
+            "environment operation does not belong to {service_type}: {id}"
+        );
+        ensure!(
+            ids.insert(declaration.id.clone()),
+            "duplicate environment operation ID: {id}"
+        );
+        ensure!(
+            documented
+                .get(operation_id)
+                .is_some_and(|methods| methods.len() == 1),
+            "ambiguous or missing OpenAPI operationId for {id}"
+        );
+        ensure!(
+            path.starts_with("/v1/")
+                && !path.contains(['?', '#', '\\', '%'])
+                && !path.split('/').any(|segment| matches!(segment, "." | "..")),
+            "invalid owner path for {id}"
+        );
+        ensure!(
+            !declaration.scope.is_empty()
+                && operation
+                    .get("security")
+                    .and_then(serde_json::Value::as_array)
+                    .is_some_and(|entries| !entries.is_empty()
+                        && entries.iter().all(|entry| {
+                            entry.get(&declaration.scope).is_some()
+                                || entry.as_object().is_some_and(|schemes| {
+                                    schemes.values().any(|scopes| {
+                                        scopes.as_array().is_some_and(|scopes| {
+                                            scopes.iter().any(|scope| {
+                                                scope.as_str() == Some(declaration.scope.as_str())
+                                            })
+                                        })
+                                    })
+                                })
+                        })),
+            "missing explicit operation scope for {id}"
+        );
+        let targets: HashSet<_> = declaration.target_scopes.iter().collect();
+        ensure!(
+            !targets.is_empty() && targets.len() == declaration.target_scopes.len(),
+            "missing or duplicate target scopes for {id}"
+        );
+        let plannable =
+            declaration.exposure == EnvironmentOperationExposure::ConfigurationPlannable;
+        ensure!(
+            plannable == declaration.planning.is_some(),
+            "invalid planning contract for {id}"
+        );
+        ensure!(
+            !declaration.ai_draft_visible || plannable,
+            "AI draft exposure requires a planning contract for {id}"
+        );
+        if let Some(planning) = declaration.planning.as_ref() {
+            ensure!(
+                matches!(method, "post" | "put" | "patch" | "delete"),
+                "plannable operation must be a write: {id}"
+            );
+            ensure!(
+                !planning.request_schema.is_empty()
+                    && !planning.result_schema.is_empty()
+                    && [
+                        &planning.resource_identity,
+                        &planning.risk,
+                        &planning.approval,
+                        &planning.concurrency,
+                        &planning.replay,
+                        &planning.verification
+                    ]
+                    .iter()
+                    .all(|value| !value.trim().is_empty()),
+                "incomplete planning contract for {id}"
+            );
+            ensure!(
+                planning
+                    .dependencies
+                    .iter()
+                    .all(|dependency| dependency != id && !dependency.trim().is_empty())
+                    && planning.dependencies.iter().collect::<HashSet<_>>().len()
+                        == planning.dependencies.len(),
+                "invalid planning dependencies for {id}"
+            );
+            let read_back = find_operation(openapi, planning.read_back.as_str())
+                .filter(|(resolved_method, _)| *resolved_method == "get")
+                .ok_or_else(|| anyhow::anyhow!("missing owner read-back GET operation for {id}"))?;
+            let preflight = find_operation(openapi, planning.preflight.as_str())
+                .filter(|(resolved_method, _)| matches!(*resolved_method, "get" | "post"))
+                .ok_or_else(|| anyhow::anyhow!("missing owner preflight operation for {id}"))?;
+            ensure!(
+                operation_id != planning.preflight,
+                "operation cannot preflight itself: {id}"
+            );
+            let planning_json = resolved_declaration
+                .get_mut("planning")
+                .and_then(serde_json::Value::as_object_mut)
+                .ok_or_else(|| anyhow::anyhow!("missing resolved planning object for {id}"))?;
+            planning_json.insert("preflight_method".into(), serde_json::json!(preflight.0));
+            planning_json.insert("preflight_path".into(), serde_json::json!(preflight.1));
+            planning_json.insert("read_back_path".into(), serde_json::json!(read_back.1));
+        }
+        accepted.push(ValidatedEnvironmentOperation {
+            id: declaration.id,
+            openapi_id: operation_id,
+            method,
+            path,
+            declaration: resolved_declaration,
+        });
+    }
+    Ok(accepted)
+}
+
+fn find_operation<'a>(
+    openapi: &'a serde_json::Value,
+    operation_id: &str,
+) -> Option<(&'a str, &'a str)> {
+    for (path, item) in openapi.get("paths")?.as_object()? {
+        for method in [
+            "get", "post", "put", "patch", "delete", "head", "options", "trace",
+        ] {
+            if item
+                .get(method)
+                .and_then(|operation| operation.get("operationId"))
+                .and_then(serde_json::Value::as_str)
+                == Some(operation_id)
+            {
+                return Some((method, path));
+            }
+        }
+    }
+    None
+}
+
+fn operation_slug(value: &str) -> bool {
+    let alphanumeric = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit();
+    value.bytes().next().is_some_and(alphanumeric)
+        && value.bytes().last().is_some_and(alphanumeric)
+        && value.bytes().all(|byte| alphanumeric(byte) || byte == b'-')
+}
+
+#[cfg(test)]
+#[test]
+fn environment_operation_enrollment_requires_explicit_complete_owner_contracts() {
+    let mut spec = serde_json::json!({"paths": {
+        "/v1/config": {"put": {
+            "operationId": "config.update", "security": [{"example:mail:config:write": []}],
+            "x-sentin8-environment-operation": {
+                "version": 1, "id": "example:mail:config:write", "scope": "example:mail:config:write",
+                "exposure": "configuration_plannable", "target_scopes": ["environment"],
+                "ai_draft_visible": true, "planning": {
+                    "request_schema": {"type": "object"}, "result_schema": {"type": "object"},
+                    "resource_identity": "service", "dependencies": [], "risk": "configuration",
+                    "approval": "required", "preflight": "config.preflight", "read_back": "config.read",
+                    "concurrency": "revision", "replay": "idempotency_key", "verification": "read_back"
+                }
+            }
+        }, "get": {"operationId": "config.read"}},
+        "/v1/config/preflight": {"post": {"operationId": "config.preflight"}}
+    }});
+    let extension = "x-sentin8-environment-operation";
+    let accepted = validate_environment_operations(&spec, "example", "example:mail").unwrap();
+    assert_eq!(accepted.len(), 1);
+    assert_eq!(accepted[0].id, "example:mail:config:write");
+    assert_eq!(accepted[0].openapi_id, "config.update");
+    assert_eq!(accepted[0].path, "/v1/config");
+    assert_eq!(accepted[0].method, "put");
+    assert!(validate_environment_operations(&spec, "example", "example:ledger").is_err());
+    let mut undeclared = spec.clone();
+    undeclared["paths"]["/v1/config"]["put"]
+        .as_object_mut()
+        .unwrap()
+        .remove(extension);
+    assert!(
+        validate_environment_operations(&undeclared, "example", "example:mail")
+            .unwrap()
+            .is_empty()
+    );
+    let mut no_replay = spec.clone();
+    no_replay["paths"]["/v1/config"]["put"][extension]["planning"]["replay"] =
+        serde_json::Value::Null;
+    assert!(validate_environment_operations(&no_replay, "example", "example:mail").is_err());
+    spec["paths"]["/v1/config"]["get"]["operationId"] = serde_json::json!("config.preflight");
+    assert!(validate_environment_operations(&spec, "example", "example:mail").is_err());
+}
+
 /// A CLI command derived from an OpenAPI path+method.
 #[derive(Debug, Clone)]
 struct DerivedCliCommand {
@@ -5422,10 +5750,16 @@ pub async fn unregister(vertical: &str) -> anyhow::Result<()> {
         .unwrap_or_else(|_| "postgres://sentin8@localhost:5432/sentin8".to_string());
     let pool = sentin8::config::pg_pool::connect(&db_url).await?;
 
+    let mut registry_tx = pool.begin().await?;
+    sqlx::query("DELETE FROM sys.environment_operation_contracts WHERE vertical = $1")
+        .bind(vertical)
+        .execute(&mut *registry_tx)
+        .await?;
     sqlx::query("DELETE FROM sys.vertical_services WHERE vertical = $1")
         .bind(vertical)
-        .execute(&pool)
+        .execute(&mut *registry_tx)
         .await?;
+    registry_tx.commit().await?;
     sqlx::query("DELETE FROM sys.consent_providers WHERE vertical = $1")
         .bind(vertical)
         .execute(&pool)
