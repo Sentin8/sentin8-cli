@@ -121,6 +121,12 @@ pub async fn execute(
     };
     req = req.bearer_auth(&token);
     req = req.header("X-Sentin8-Env-Id", &target_env);
+    // The platform tenancy contract: a service caller names the tenant on
+    // this header (or the `target_env_id` query param). The TLS middleware
+    // strips the outbound `x-sentin8-env-id` above, so without this header a
+    // handler that resolves the tenant per request (ledger, lending,
+    // payments) served the token's own env instead of the target.
+    req = req.header("x-sentin8-target-env-id", &target_env);
     // Caller-supplied headers (repeatable `--header Name=Value`): the
     // OB protocol headers ride the passthrough (x-jws-signature,
     // x-idempotency-key, x-ob-iss - UK DESIGN §4). Only the protocol
@@ -130,7 +136,7 @@ pub async fn execute(
             anyhow::bail!("invalid --header (expected Name=Value): {h}");
         };
         let lower = name.trim().to_ascii_lowercase();
-        if ["authorization", "x-sentin8-env-id"].contains(&lower.as_str()) {
+        if ["authorization", "x-sentin8-env-id", "x-sentin8-target-env-id"].contains(&lower.as_str()) {
             anyhow::bail!("--header may not override the pinned header: {name}");
         }
         req = req.header(name.trim(), value.trim());
