@@ -3660,6 +3660,7 @@ async fn register_apps_from_dir(
             env_id          UUID,
             roles           JSONB NOT NULL DEFAULT '[]',
             default_signup_role TEXT,
+            native_app_scheme TEXT NOT NULL DEFAULT '',
             created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
             updated_at      TIMESTAMPTZ NOT NULL DEFAULT now()
         );"#,
@@ -3773,12 +3774,21 @@ async fn register_apps_from_dir(
             .get("channel")
             .and_then(|v| v.as_str())
             .unwrap_or("stable");
+        // The app's native deep-link scheme (its Android/iOS application id),
+        // declared on the listing; copied to each installed instance at setup
+        // so the BFF builds the correct `{scheme}:/oauth2redirect` handoff.
+        let native_app_scheme = listing
+            .get("native_app_scheme")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim();
         sqlx::query(
             r#"INSERT INTO app.store_listings
                   (app_name, app_slug, description, backend_url, supports_dcr,
                    oauth_defaults, created_by, usr_id, visibility, env_id,
-                   status, roles, default_signup_role, version, channel)
-               VALUES ($1, $2, $3, $4, $5, $6, $7, $7, $8, $9, $10, $11, $12, $13, $14)
+                   status, roles, default_signup_role, version, channel,
+                   native_app_scheme)
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $7, $8, $9, $10, $11, $12, $13, $14, $15)
                ON CONFLICT (app_slug, channel) DO UPDATE SET
                    app_name = EXCLUDED.app_name,
                    description = EXCLUDED.description,
@@ -3790,6 +3800,7 @@ async fn register_apps_from_dir(
                    roles = EXCLUDED.roles,
                    default_signup_role = EXCLUDED.default_signup_role,
                    version = EXCLUDED.version,
+                   native_app_scheme = EXCLUDED.native_app_scheme,
                    updated_at = now()"#,
         )
         .bind(app_name)
@@ -3806,6 +3817,7 @@ async fn register_apps_from_dir(
         .bind(default_signup_role)
         .bind(version)
         .bind(channel)
+        .bind(native_app_scheme)
         .execute(pool)
         .await?;
 

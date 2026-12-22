@@ -495,6 +495,7 @@ pub async fn seed_listings(apps_dirs: &Option<String>) -> anyhow::Result<()> {
             env_id          UUID,
             roles           JSONB NOT NULL DEFAULT '[]',
             default_signup_role TEXT,
+            native_app_scheme TEXT NOT NULL DEFAULT '',
             created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
             updated_at      TIMESTAMPTZ NOT NULL DEFAULT now()
         );"#,
@@ -546,12 +547,18 @@ pub async fn seed_listings(apps_dirs: &Option<String>) -> anyhow::Result<()> {
             .get("channel")
             .and_then(|v| v.as_str())
             .unwrap_or("stable");
+        let native_app_scheme = json
+            .get("native_app_scheme")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim();
         let rows = sqlx::query(
             r#"INSERT INTO app.store_listings
                   (app_name, app_slug, description, backend_url, supports_dcr,
                    oauth_defaults, created_by, usr_id, visibility, org_id, env_id,
-                   status, roles, default_signup_role, version, channel)
-               VALUES ($1, $2, $3, $4, $5, $6, $7, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+                   status, roles, default_signup_role, version, channel,
+                   native_app_scheme)
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
                ON CONFLICT (app_slug, channel) DO UPDATE SET
                    app_name = EXCLUDED.app_name,
                    description = EXCLUDED.description,
@@ -563,6 +570,7 @@ pub async fn seed_listings(apps_dirs: &Option<String>) -> anyhow::Result<()> {
                    roles = EXCLUDED.roles,
                    default_signup_role = EXCLUDED.default_signup_role,
                    version = EXCLUDED.version,
+                   native_app_scheme = EXCLUDED.native_app_scheme,
                    updated_at = now()
                RETURNING id"#,
         )
@@ -581,6 +589,7 @@ pub async fn seed_listings(apps_dirs: &Option<String>) -> anyhow::Result<()> {
         .bind(default_signup_role)
         .bind(version)
         .bind(channel)
+        .bind(native_app_scheme)
         .fetch_all(&mut conn)
         .await
         .map_err(|e| anyhow::anyhow!("failed to upsert listing for '{app_slug}': {e}"))?;
