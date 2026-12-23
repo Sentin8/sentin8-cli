@@ -417,11 +417,23 @@ pub async fn signup(
 pub async fn signout() -> anyhow::Result<()> {
     let creds = load_credentials();
     if let Some(creds) = creds {
-        let _ = reqwest::Client::new()
-            .post(format!("{}/oauth/revoke", creds.sentin8_auth_url))
-            .form(&[("token", creds.access_token.as_str())])
-            .send()
-            .await;
+        // RFC 7009 requires an authenticated caller; `sentin8-cli` is a
+        // public client (auth method `none`), so its client_id IS its
+        // credential - without it the revoke answers 401 and the OP session
+        // survives the sign-out. The refresh token is revoked first: it is
+        // what carries the OP session (the session rows are revoked with
+        // it), the access token is only denylisted.
+        let client = reqwest::Client::new();
+        for token in [creds.refresh_token.as_str(), creds.access_token.as_str()] {
+            if token.is_empty() {
+                continue;
+            }
+            let _ = client
+                .post(format!("{}/oauth/revoke", creds.sentin8_auth_url))
+                .form(&[("token", token), ("client_id", "sentin8-cli")])
+                .send()
+                .await;
+        }
     }
     let path = credentials_path();
     let _ = fs::remove_file(&path);
