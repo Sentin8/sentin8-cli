@@ -39,7 +39,7 @@
 # Split-layout contract (RS §4.4): the CLI repo owns this script. The
 # script needs NO database credential at all - the stop step rides the
 # CLI's operator token, and the wipe is `docker compose down -v` (the
-# maintenance plane's certificate identity stays in .run/secrets, never
+# maintenance plane's certificate identity stays in {state_dir}/secrets, never
 # in this script).
 set -euo pipefail
 
@@ -111,7 +111,7 @@ fi
 # sentin8, db sentin8, zero service schemas) and Valkey from an empty
 # data dir (zero ACL state). This is the WHOLE reset - no per-database
 # DROPs, no role enumeration, no psql anywhere. Recreating the containers
-# also rebuilds every bind-mount against the CURRENT .run/secrets tree,
+# also rebuilds every bind-mount against the CURRENT {state_dir}/secrets tree,
 # which kills the stale-mount class (postgres initdb EPERM crash-loop
 # 2026-10-26; valkey 'unhealthy' with an empty /tls 2026-10-27) by
 # construction instead of by patching.
@@ -120,7 +120,7 @@ docker compose -f "$COMPOSE_FILE" down -v \
     || { echo "ERROR: 'docker compose down -v' failed." >&2; exit 1; }
 
 # ── Step 3: ensure the infra TLS material (seeds ride this pass) ───────
-# The material lives on the HOST (.run/secrets) and survives the wipe, but
+# The material lives on the HOST (~/.sentin8/secrets) and survives the wipe, but
 # the reset RESEEDS pg_hba.conf/pg_ident.conf and re-mints/confirms the
 # leaves so the fresh container generation binds to CURRENT material.
 echo "[dev-destroy] ensuring infra TLS material (leaves + CA chain + hba/ident seeds) ..."

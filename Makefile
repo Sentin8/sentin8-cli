@@ -29,4 +29,4 @@ test: ## cargo test
 
 clean: ## cargo clean
 	@$(CARGO) clean
-	@rm -rf .run .run/logs .tmp
+	@rm -rf logs tmp .tmp

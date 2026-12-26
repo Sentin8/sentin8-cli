@@ -452,7 +452,7 @@ fn captain_api_client_for_key(transport: &CaptainTransport, key: &str) -> Captai
             // CLI reaches the appliance captain over UDS with
             // kernel-proven peer credentials (no device-flow bearer).
             let sock = std::env::var("SENTIN8_CORE_CAPTAIN_SOCK")
-                .unwrap_or_else(|_| "../.run/core-sock/captain.sock".to_string());
+                .unwrap_or_else(|_| format!("{}/core-sock/captain.sock", sentin8::config::run_dir()));
             if std::path::Path::new(&sock).exists() {
                 println!("→ routing '{key}' to the core appliance captain (UDS {sock})");
                 return CaptainApi::Unix(Box::new(UdsClient::new(sock)));
@@ -755,7 +755,7 @@ async fn upgrade_single_instance(client: CaptainApi, key: &str, poll: bool) -> a
 /// (per-service roles, certificate-identity `pgm` rows, Valkey ACL users,
 /// M2M grant rows, policy sets, schedules, catalogs) already converges
 /// idempotently in `vertical enroll` (RS §6); the only gap was WHO runs it -
-/// a manual `make enroll` the operator can forget after any `.run/secrets`
+/// a manual `make enroll` the operator can forget after any `{state_dir}/secrets`
 /// reset (the 2026-10-27/28/29 sign + cli-producer identity-outage class).
 /// The cold-boot path owns the fix: BEFORE spawning the captain, enroll
 /// every platform fragment dir derivable from the binary prefix (each
@@ -897,7 +897,7 @@ async fn start_captain_server(
         );
     }
 
-    let log_dir = std::env::var("SENTIN8_LOG_DIR").unwrap_or_else(|_| ".run/logs".to_string());
+    let log_dir = sentin8::config::log_dir();
     let _ = std::fs::create_dir_all(&log_dir);
 
     let captain_log = std::path::Path::new(&log_dir).join("captain.log");
@@ -952,11 +952,7 @@ async fn start_captain_server(
     // full DCR dance on EVERY boot (incident 2026-09-22: cold-boot DCR
     // storms + retry-window exhaustion). Derive it from the secrets dir so
     // dev and prod both get a writable cache by default.
-    let m2m_dir = std::env::var("SENTIN8_M2M_CREDENTIALS_DIR").unwrap_or_else(|_| {
-        let secrets =
-            std::env::var("SENTIN8_SECRETS_DIR").unwrap_or_else(|_| "../.run/secrets".into());
-        format!("{secrets}/m2m-credentials")
-    });
+    let m2m_dir = sentin8::config::m2m_credentials_dir();
     cmd.env("SENTIN8_M2M_CREDENTIALS_DIR", &m2m_dir);
 
     // Certificate-bound M2M identity (auth design §4.3c target state): the
@@ -1411,7 +1407,7 @@ async fn upgrade_self() -> anyhow::Result<()> {
     // 4. Spawn the successor with the captured takeover env (setsid - same
     //    isolation as start_captain_server so killing the CLI cannot take
     //    captain down; logs append to the same captain.log).
-    let log_dir = std::env::var("SENTIN8_LOG_DIR").unwrap_or_else(|_| ".run/logs".to_string());
+    let log_dir = sentin8::config::log_dir();
     let _ = std::fs::create_dir_all(&log_dir);
     let captain_log = std::path::Path::new(&log_dir).join("captain.log");
     let log_file = std::fs::OpenOptions::new()

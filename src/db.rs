@@ -166,8 +166,7 @@ pub fn platform_pg_ident_rows() -> Vec<(String, String)> {
 /// Idempotent: a row already present is skipped, so re-running
 /// bootstrap/enroll converges without duplicates.
 pub async fn write_pg_ident_rows(rows: &[(String, String)]) -> anyhow::Result<()> {
-    let secrets =
-        std::env::var("SENTIN8_SECRETS_DIR").unwrap_or_else(|_| "../.run/secrets".to_string());
+    let secrets = sentin8::config::secrets_dir();
     let path = std::path::Path::new(&secrets).join("infra-tls/pg_ident.conf");
     let existing = std::fs::read_to_string(&path).map_err(|e| {
         anyhow::anyhow!("read {}: {e} (run `make infra-tls` first)", path.display())

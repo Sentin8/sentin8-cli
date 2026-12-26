@@ -53,16 +53,12 @@ pub fn verified_https_client() -> reqwest::Client {
 /// Returned only when the file exists; `None` leaves the client on the OS
 /// trust store (a packaged host that installed the root).
 fn published_platform_ca_path() -> Option<String> {
-    let secrets = std::env::var("SENTIN8_SECRETS_DIR").unwrap_or_else(|_| ".run/secrets".into());
-    // Both the tree-relative and the state-dir forms are tried: the CLI is
-    // run from the group dir, while services inherit an absolute value.
-    for candidate in [
-        format!("{secrets}/acme-ca/root-ca.crt"),
-        format!("../{secrets}/acme-ca/root-ca.crt"),
-    ] {
-        if fs::read(&candidate).is_ok() {
-            return Some(candidate);
-        }
+    let candidate = format!(
+        "{}/acme-ca/root-ca.crt",
+        sentin8::config::secrets_dir()
+    );
+    if fs::read(&candidate).is_ok() {
+        return Some(candidate);
     }
     None
 }
@@ -809,9 +805,7 @@ pub async fn get_cli_producer_transport(auth_url: &str) -> anyhow::Result<reqwes
             // The published platform chain copy - mode-agnostic and
             // public (the legacy `{acme_dir}/ca/root-ca.crt` path is dead
             // since PQCA-1's per-mode split).
-            let secrets = std::env::var("SENTIN8_SECRETS_DIR")
-                .unwrap_or_else(|_| "../.run/secrets".into());
-            format!("{secrets}/acme-ca/root-ca.crt")
+            format!("{}/acme-ca/root-ca.crt", sentin8::config::secrets_dir())
         });
     let cert =
         sentin8::auth::m2m::ensure_workload_certificate(auth_url, "cli-producer", &ca_cert_path)
@@ -855,8 +849,7 @@ fn ensure_bootstrap_enrollment_for_mint() -> anyhow::Result<()> {
     // the mode-agnostic public anchor `make infra-tls` maintains
     // (INFRAFIX-1); the legacy `{acme_dir}/ca/root-ca.crt` is dead since
     // PQCA-1's per-mode split.
-    let secrets_dir = std::env::var("SENTIN8_SECRETS_DIR")
-        .unwrap_or_else(|_| "../.run/secrets".into());
+    let secrets_dir = sentin8::config::secrets_dir();
     let derived = format!("{secrets_dir}/acme-ca/root-ca.crt");
     for var in ["SENTIN8_TLS_CA_PEM", "SENTIN8_TLS_CLIENT_CA_PEM"] {
         let unset = std::env::var(var)

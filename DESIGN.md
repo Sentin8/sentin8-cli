@@ -203,7 +203,7 @@ flowchart TD
 ```
 
 - **Why on the cold-boot path**: a reset (`dev-destroy.sh`) destroys the
-  database AND wipes `.run/secrets`; the identity rows that every cert-auth
+  database AND wipes `{state_dir}/secrets`; the identity rows that every cert-auth
   connection needs (`pg_ident.conf` `pgm` map, `auth.m2m_scope_grants`,
   Valkey ACL users) all live on the destroyed plane. Provisioning them
   inside the boot the operator already runs removes the entire
@@ -423,7 +423,7 @@ namespace.
   the bootstrap tier) keep theirs - the fill never clobbers an owned
   path.
 - **The dev reset force-recreates BOTH infra containers : ** the
-  reset recreates the whole `.run/secrets` tree (infra TLS material, CAs),
+  reset recreates the whole `{state_dir}/secrets` tree (infra TLS material, CAs),
   and Docker Desktop/WSL bind-mount hashes freeze at container-creation
   time - a container whose bind-mount source was replaced underneath it
   sees empty/stale mounts until recreated (observed: postgres initdb EPERM
