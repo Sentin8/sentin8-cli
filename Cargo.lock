@@ -4327,8 +4327,11 @@ version = "1.0.0"
 dependencies = [
  "dotenvy",
  "figment",
+ "hex",
+ "hmac 0.12.1",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "sqlx",
  "thiserror 1.0.69",
  "tracing",

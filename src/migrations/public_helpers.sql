@@ -49,7 +49,7 @@ BEGIN
     END IF;
     PERFORM set_config('app.context_initialized', 'true', true);
 END;
-$$ LANGUAGE plpgsql SECURITY DEFINER;
+$$ LANGUAGE plpgsql SET search_path = public, pg_temp;
 
 CREATE OR REPLACE FUNCTION public.sentin8_clear_tenant_context() RETURNS VOID AS $$
 BEGIN
@@ -76,55 +76,53 @@ BEGIN
     FROM pg_roles WHERE rolname = current_user;
     PERFORM set_config('app.context_initialized', 'false', true);
 END;
-$$ LANGUAGE plpgsql STABLE SECURITY DEFINER;
+$$ LANGUAGE plpgsql STABLE SET search_path = public, pg_temp;
 
 CREATE OR REPLACE FUNCTION public.sentin8_context_initialized() RETURNS BOOLEAN AS $$
 BEGIN
     RETURN current_setting('app.context_initialized', true) = 'true';
 END;
-$$ LANGUAGE plpgsql STABLE SECURITY DEFINER;
+$$ LANGUAGE plpgsql STABLE SET search_path = public, pg_temp;
 
 CREATE OR REPLACE FUNCTION public.sentin8_current_env_id() RETURNS UUID AS $$
 BEGIN
     RETURN NULLIF(current_setting('app.env_id', true), '')::UUID;
 END;
-$$ LANGUAGE plpgsql STABLE SECURITY DEFINER;
+$$ LANGUAGE plpgsql STABLE SET search_path = public, pg_temp;
 
-CREATE OR REPLACE FUNCTION public.sentin8_bypass_rls() RETURNS BOOLEAN AS $$
-BEGIN
-    RETURN FALSE;
-END;
-$$ LANGUAGE plpgsql STABLE SECURITY DEFINER;
+-- Bypass retired: no role carries BYPASSRLS and policies no longer carry a
+-- bypass term. The function is dropped, never redefined.
+DROP FUNCTION IF EXISTS public.sentin8_bypass_rls();
 
 CREATE OR REPLACE FUNCTION public.sentin8_current_subject_id() RETURNS TEXT AS $$
 BEGIN
     RETURN NULLIF(current_setting('app.subject_id', true), '');
 END;
-$$ LANGUAGE plpgsql STABLE SECURITY DEFINER;
+$$ LANGUAGE plpgsql STABLE SET search_path = public, pg_temp;
 
 CREATE OR REPLACE FUNCTION public.sentin8_current_sentin8_auth_user_id() RETURNS UUID AS $$
 BEGIN
     RETURN NULLIF(current_setting('app.sentin8_auth_user_id', true), '')::UUID;
 END;
-$$ LANGUAGE plpgsql STABLE SECURITY DEFINER;
+$$ LANGUAGE plpgsql STABLE SET search_path = public, pg_temp;
 
 CREATE OR REPLACE FUNCTION public.sentin8_is_env_admin() RETURNS BOOLEAN AS $$
 BEGIN
     RETURN current_setting('app.is_env_admin', true) = 'true';
 END;
-$$ LANGUAGE plpgsql STABLE SECURITY DEFINER;
+$$ LANGUAGE plpgsql STABLE SET search_path = public, pg_temp;
 
 CREATE OR REPLACE FUNCTION public.sentin8_has_scope(p_scope TEXT) RETURNS BOOLEAN AS $$
 BEGIN
     RETURN p_scope = ANY (string_to_array(current_setting('app.scopes', true), ' '));
 END;
-$$ LANGUAGE plpgsql STABLE SECURITY DEFINER;
+$$ LANGUAGE plpgsql STABLE SET search_path = public, pg_temp;
 
 CREATE OR REPLACE FUNCTION public.sentin8_current_token_tp() RETURNS TEXT AS $$
 BEGIN
     RETURN NULLIF(current_setting('app.token_tp', true), '');
 END;
-$$ LANGUAGE plpgsql STABLE SECURITY DEFINER;
+$$ LANGUAGE plpgsql STABLE SET search_path = public, pg_temp;
 
 -- Note: `sentin8_current_org_id` references sys.environments and is defined
 -- ONLY in db sentin8 (platform.sql) - vertical databases resolve org via the
@@ -153,7 +151,16 @@ BEGIN
     -- column); probing inbox first made the helper fail with
     -- `column "relayed" does not exist` for those services and their
     -- DBX relay never drained (incident 2026-09-23).
-    v_table := COALESCE(p_schema, split_part(current_setting('search_path', true), ',', 1));
+    -- Schema resolution when the caller did not name one: the ROLE's
+    -- configured search_path (pg_roles.rolconfig) - never the session
+    -- setting, which the pinned search_path of this SECURITY DEFINER
+    -- function replaces and which a caller could otherwise steer.
+    v_table := COALESCE(NULLIF(p_schema, ''), split_part(
+        COALESCE((SELECT split_part(setting, 'search_path=', 2)
+                    FROM pg_roles r, unnest(r.rolconfig) AS setting
+                   WHERE r.rolname = session_user
+                     AND setting LIKE 'search_path=%'
+                   LIMIT 1), ''), ',', 1));
     -- A schema without an `outbox` table (services that publish no events -
     -- e.g. flow, whose dead outbox was removed) drains ZERO rows instead of
     -- erroring the relay every poll.
@@ -164,7 +171,7 @@ BEGIN
         RETURN;
     END;
 END;
-$$ LANGUAGE plpgsql SECURITY DEFINER;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp;
 -- ── Registry reads ───────────────────────────────────────────────────────
 -- RETIRED (design/sentin8-vertical-data-plane-contract.md §VDC.6):
 -- the former `sentin8_registry_read(TEXT, uuid)` SECURITY DEFINER helper

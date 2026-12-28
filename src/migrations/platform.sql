@@ -91,7 +91,7 @@ BEGIN
     END IF;
     PERFORM set_config('app.context_initialized', 'true', true);
 END;
-$$ LANGUAGE plpgsql SECURITY DEFINER;
+$$ LANGUAGE plpgsql SET search_path = public, pg_temp;
 
 CREATE OR REPLACE FUNCTION public.sentin8_clear_tenant_context() RETURNS VOID AS $$
 BEGIN
@@ -119,54 +119,50 @@ BEGIN
     FROM pg_roles WHERE rolname = current_user;
     PERFORM set_config('app.context_initialized', 'false', true);
 END;
-$$ LANGUAGE plpgsql STABLE SECURITY DEFINER;
+$$ LANGUAGE plpgsql STABLE SET search_path = public, pg_temp;
 
 CREATE OR REPLACE FUNCTION public.sentin8_context_initialized() RETURNS BOOLEAN AS $$
 BEGIN
     RETURN current_setting('app.context_initialized', true) = 'true';
 END;
-$$ LANGUAGE plpgsql STABLE SECURITY DEFINER;
+$$ LANGUAGE plpgsql STABLE SET search_path = public, pg_temp;
 
 CREATE OR REPLACE FUNCTION public.sentin8_current_env_id() RETURNS UUID AS $$
 BEGIN
     RETURN NULLIF(current_setting('app.env_id', true), '')::UUID;
 END;
-$$ LANGUAGE plpgsql STABLE SECURITY DEFINER;
+$$ LANGUAGE plpgsql STABLE SET search_path = public, pg_temp;
 
 -- Org resolver - SECURITY DEFINER to avoid self-referential policy
 -- recursion on environments/organizations lookups.
 CREATE OR REPLACE FUNCTION public.sentin8_current_org_id() RETURNS UUID AS $$
 BEGIN
-    RETURN (SELECT org_id FROM sys.environments
-             WHERE id = sentin8_current_env_id());
+    RETURN (SELECT e.org_id FROM sys.environments e
+             WHERE e.id = public.sentin8_current_env_id());
 END;
-$$ LANGUAGE plpgsql STABLE SECURITY DEFINER;
+$$ LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = sys, public, pg_temp;
 
--- Bypass is inert by design (Delegation Gateway replaced it) - kept for
--- policy-text compatibility; always FALSE.
-CREATE OR REPLACE FUNCTION public.sentin8_bypass_rls() RETURNS BOOLEAN AS $$
-BEGIN
-    RETURN FALSE;
-END;
-$$ LANGUAGE plpgsql STABLE SECURITY DEFINER;
+-- Bypass retired: no role carries BYPASSRLS and policies no longer carry a
+-- bypass term. The function is dropped, never redefined.
+DROP FUNCTION IF EXISTS public.sentin8_bypass_rls();
 
 CREATE OR REPLACE FUNCTION public.sentin8_current_subject_id() RETURNS TEXT AS $$
 BEGIN
     RETURN NULLIF(current_setting('app.subject_id', true), '');
 END;
-$$ LANGUAGE plpgsql STABLE SECURITY DEFINER;
+$$ LANGUAGE plpgsql STABLE SET search_path = public, pg_temp;
 
 CREATE OR REPLACE FUNCTION public.sentin8_current_sentin8_auth_user_id() RETURNS UUID AS $$
 BEGIN
     RETURN NULLIF(current_setting('app.sentin8_auth_user_id', true), '')::UUID;
 END;
-$$ LANGUAGE plpgsql STABLE SECURITY DEFINER;
+$$ LANGUAGE plpgsql STABLE SET search_path = public, pg_temp;
 
 CREATE OR REPLACE FUNCTION public.sentin8_is_env_admin() RETURNS BOOLEAN AS $$
 BEGIN
     RETURN current_setting('app.is_env_admin', true) = 'true';
 END;
-$$ LANGUAGE plpgsql STABLE SECURITY DEFINER;
+$$ LANGUAGE plpgsql STABLE SET search_path = public, pg_temp;
 
 -- EXACT scope-set membership (incident 2026-08-28 RC7/F7: the old LIKE
 -- form let longer scopes satisfy shorter checks).
@@ -174,13 +170,13 @@ CREATE OR REPLACE FUNCTION public.sentin8_has_scope(p_scope TEXT) RETURNS BOOLEA
 BEGIN
     RETURN p_scope = ANY (string_to_array(current_setting('app.scopes', true), ' '));
 END;
-$$ LANGUAGE plpgsql STABLE SECURITY DEFINER;
+$$ LANGUAGE plpgsql STABLE SET search_path = public, pg_temp;
 
 CREATE OR REPLACE FUNCTION public.sentin8_current_token_tp() RETURNS TEXT AS $$
 BEGIN
     RETURN NULLIF(current_setting('app.token_tp', true), '');
 END;
-$$ LANGUAGE plpgsql STABLE SECURITY DEFINER;
+$$ LANGUAGE plpgsql STABLE SET search_path = public, pg_temp;
 
 -- Domain resolver NOTIFY trigger function - RETIRED (kept as a
 -- harmless no-op for old trigger rows that may survive a partial teardown):
@@ -286,7 +282,7 @@ END $$;
 -- declares and applies them (self-registration; the strip was the
 -- 2026-10-03 service-ownership pass). The bootstrap tier (roles that must
 -- exist BEFORE any service can self-describe) keeps its identity here:
-ALTER ROLE sentin8_acme_service   SET search_path = public;
+ALTER ROLE sentin8_acme_service   SET search_path = acme, public;
 ALTER ROLE sentin8_web_service    SET search_path = public;
 ALTER ROLE sentin8_proxy_service  SET search_path = public;
 ALTER ROLE sentin8_captain_service SET search_path = sys, public;
@@ -401,7 +397,7 @@ RETURNS TABLE (
     version         INT,
     enabled         BOOLEAN
 )
-LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = sys, public AS $func$
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = sys, public, pg_temp AS $func$
 BEGIN
     RETURN QUERY
         SELECT ps.id, ps.env_id, ps.service, ps.policy_set_name, ps.description,
@@ -432,7 +428,16 @@ CREATE OR REPLACE FUNCTION public.sentin8_outbox_unrelayed_envs(
 DECLARE
     v_table TEXT;
 BEGIN
-    v_table := COALESCE(p_schema, split_part(current_setting('search_path', true), ',', 1));
+    -- Schema resolution when the caller did not name one: the ROLE's
+    -- configured search_path (pg_roles.rolconfig) - never the session
+    -- setting, which the pinned search_path of this SECURITY DEFINER
+    -- function replaces and which a caller could otherwise steer.
+    v_table := COALESCE(NULLIF(p_schema, ''), split_part(
+        COALESCE((SELECT split_part(setting, 'search_path=', 2)
+                    FROM pg_roles r, unnest(r.rolconfig) AS setting
+                   WHERE r.rolname = session_user
+                     AND setting LIKE 'search_path=%'
+                   LIMIT 1), ''), ',', 1));
     -- A schema without an `outbox` table (services that publish no events -
     -- e.g. flow, whose dead outbox was removed) drains ZERO rows instead of
     -- erroring the relay every poll.
@@ -443,4 +448,4 @@ BEGIN
         RETURN;
     END;
 END;
-$$ LANGUAGE plpgsql SECURITY DEFINER;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp;

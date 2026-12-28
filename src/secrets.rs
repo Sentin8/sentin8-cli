@@ -36,6 +36,11 @@ pub enum SecretsCommand {
         value_env: Option<String>,
         #[arg(long)]
         description: Option<String>,
+        /// Service identities allowed to resolve this secret on the
+        /// certificate path, comma-separated. Empty admits no
+        /// workload on the certificate path.
+        #[arg(long)]
+        consumers: Option<String>,
         /// Target environment ID.
         #[arg(long)]
         env: Option<String>,
@@ -149,10 +154,19 @@ pub async fn run(command: SecretsCommand) -> anyhow::Result<()> {
             value_file,
             value_env,
             description,
+            consumers,
             env,
         } => {
             let value = read_value(value_file.as_deref(), value_env.as_deref())?;
             let target_env = resolve_target_env(env.as_deref()).await?;
+            // consumers is a comma-separated workload list.
+            let consumers: Vec<String> = consumers
+                .unwrap_or_default()
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect();
             (
                 "PUT",
                 Some(name),
@@ -160,6 +174,7 @@ pub async fn run(command: SecretsCommand) -> anyhow::Result<()> {
                 Some(serde_json::json!({
                     "value": value,
                     "description": description.unwrap_or_default(),
+                    "consumers": consumers,
                 })),
             )
         }

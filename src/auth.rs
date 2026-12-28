@@ -823,22 +823,23 @@ pub async fn get_cli_producer_transport(auth_url: &str) -> anyhow::Result<reqwes
 /// Export the captain-brokered bootstrap enrollment claim for a FIRST-BIRTH
 /// M2M mint (bus DESIGN §4.3, CLI-producer path).
 ///
-/// The CLI is not captain-spawned: it never receives
-/// `SENTIN8_BOOTSTRAP_ENROLLMENT(+_TS)` in its environment, so a first-birth
-/// cert mint at acme (`POST /v1/client-cert`, the only unauthenticated
-/// admission channel) is rejected 401 - the SDK's mint chain forwards the
-/// enrollment headers exactly when the env is set. The claim brokered by
-/// captain is sealed at rest
-/// (`{run_dir}/bootstrap-enrollment.json.enc`, AES-256-GCM under the
+/// The CLI is not captain-spawned: it never receives a claim from captain,
+/// so a first-birth cert mint at acme (`POST /v1/client-cert`) would be
+/// rejected 401 - the SDK's mint chain forwards the enrollment headers
+/// exactly when the env is set. The record brokered by captain is sealed at
+/// rest (`{run_dir}/bootstrap-enrollment.json.enc`, AES-256-GCM under the
 /// bootstrap/auth master key; captain DESIGN §7): unseal it with the SAME
-/// derivation acme uses for verification and export it into THIS process's
-/// environment, making the CLI's mint indistinguishable from a
-/// captain-spawned workload's. A live claim beats a stale one - when the
-/// env vars are already present but outside the TTL, re-export from the
-/// record (it is re-stamped by the captain's monitor; the env copy can
-/// trail it) so the mint uses only a claim acme will admit.
+/// derivation acme uses for verification and derive THIS process's own
+/// claim for the `sentin8:cli` service (design §3.2 rule 6) - the raw
+/// secret is never exported. A live claim beats a stale one - when the env
+/// vars are already present but outside the TTL, re-derive from the record
+/// (it is re-stamped by the captain's monitor).
 fn ensure_bootstrap_enrollment_for_mint() -> anyhow::Result<()> {
     use sentin8::config::bootstrap;
+
+    // The service identity the CLI's workloads (`cli-producer`,
+    // `sentin8-cli-tls`) are owned by.
+    const CLI_SERVICE: &str = "sentin8:cli";
 
     // Launcher parity (captain DESIGN §7): captain propagates the PUBLIC
     // Acme Root-CA path into every child; the SDK's DCR/mTLS channels read
@@ -871,7 +872,7 @@ fn ensure_bootstrap_enrollment_for_mint() -> anyhow::Result<()> {
                 .ok()
                 .and_then(|ts| ts.parse::<i64>().ok()),
         )
-        .filter(|(secret, ts)| bootstrap::claim_is_valid(secret, *ts));
+        .filter(|(claim, ts)| bootstrap::claim_is_valid(claim, *ts));
     if fresh_env.is_some() {
         tracing_debug("bootstrap enrollment claim: fresh env copy - using it");
         return Ok(());
@@ -917,9 +918,12 @@ fn ensure_bootstrap_enrollment_for_mint() -> anyhow::Result<()> {
     }
     // SAFETY(dev-tooling): one-shot process-startup export of a claim the
     // caller already holds on disk - same channel captain uses for
-    // workloads. Values are non-secret-derived (hex claim + unix ts).
-    std::env::set_var(bootstrap::ENV_ENROLLMENT, secret);
+    // workloads. The exported value is the per-service CLAIM, not the raw
+    // secret (design §3.2 rule 6); the raw secret never reaches the env.
+    let claim = bootstrap::derive_claim(secret, CLI_SERVICE);
+    std::env::set_var(bootstrap::ENV_ENROLLMENT, &claim);
+    std::env::set_var(bootstrap::ENV_ENROLLMENT_SERVICE, CLI_SERVICE);
     std::env::set_var(bootstrap::ENV_ENROLLMENT_TS, ts.to_string());
-    tracing_debug("bootstrap enrollment claim: loaded from the sealed record");
+    tracing_debug("bootstrap enrollment claim: derived for the CLI service");
     Ok(())
 }

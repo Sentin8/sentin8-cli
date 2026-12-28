@@ -159,6 +159,29 @@ flowchart TD
   loop skips its own type, and the singleton placement gate refuses any
   second supervisor spawn.
 
+#### 4.1b Supervisor binary resolution
+
+`captain start` and `captain restart` spawn the supervisor from the group
+layout anchored at the CLI's own executable (`current_exe()`), never at the
+caller's working directory:
+
+```mermaid
+flowchart TD
+    EXE["current_exe()"] --> WALK["walk up parents"]
+    WALK -->|"dir holding sentin8-captain/target"| ROOT["group root"]
+    WALK -->|"none (installed binary)"| FALLBACK["fallback: ../ (cwd-relative)"]
+    ROOT --> PROF["sentin8-captain/target/<profile>/sentin8-captain<br/>(active profile first, then the other)"]
+    FALLBACK --> PROF
+```
+
+- **Why.** The CLI's only supervisor search is the sibling `sentin8-captain`
+  repo, which resolves correctly only when the CLI runs from `sentin8-cli/`
+  (what the group Makefiles do). Run from anywhere else, the cwd-relative
+  path is wrong.
+- **Restart pre-flight.** `captain restart` refuses before signalling when
+  the resolved replacement binary is missing, so a missing build can never
+  stop a running fleet without a successor.
+
 #### 4.2a The binary-path registration contract
 
 `vertical enroll` is the sole resolver and writer of where a service's

@@ -148,7 +148,7 @@ RETURNS TABLE (
     version         INT,
     enabled         BOOLEAN
 )
-LANGUAGE sql SECURITY DEFINER SET search_path = sys, public AS $func$
+LANGUAGE sql SECURITY DEFINER SET search_path = sys, public, pg_temp AS $func$
     SELECT id, env_id, service, policy_set_name, description,
            policies, schema, origin, mode, version, enabled
       FROM sys.policy_sets

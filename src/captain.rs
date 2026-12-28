@@ -283,6 +283,25 @@ fn parse_scope_list(arg: Option<&str>) -> Vec<String> {
         .collect()
 }
 
+/// The platform group root: the directory that holds the sibling repos
+/// (`sentin8-cli/`, `sentin8-captain/`, ...).
+///
+/// Anchored at the CLI's own executable, never at the caller's working
+/// directory (design §3.16): `captain restart` run from anywhere must find
+/// the supervisor it is about to replace. `None` when the executable is not
+/// inside a group tree (an installed binary); the caller then falls back to
+/// the working-directory-relative layout.
+fn group_root() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let mut dir = exe.parent()?;
+    loop {
+        if dir.join("sentin8-captain").join("target").is_dir() {
+            return Some(dir.to_path_buf());
+        }
+        dir = dir.parent()?;
+    }
+}
+
 /// Find the sentin8-captain binary.
 ///
 /// The CLI's own group layout is the only place it may look for the
@@ -301,19 +320,18 @@ fn find_captain_binary() -> PathBuf {
     } else {
         ["debug", "release"]
     };
-    // The sibling captain repo's own target dirs (the CLI runs from
-    // sentin8-cli/ inside the group).
+    // The group root anchored at this executable (design §3.16), with the
+    // working-directory-relative layout as the fallback for an installed
+    // binary that lives outside a group tree.
+    let base = group_root().unwrap_or_else(|| PathBuf::from(".."));
+    let target = base.join("sentin8-captain").join("target");
     for prof in profiles {
-        let path = PathBuf::from("../sentin8-captain/target")
-            .join(prof)
-            .join("sentin8-captain");
+        let path = target.join(prof).join("sentin8-captain");
         if path.is_file() {
             return path;
         }
     }
-    PathBuf::from("../sentin8-captain/target")
-        .join(profiles[0])
-        .join("sentin8-captain")
+    target.join(profiles[0]).join("sentin8-captain")
 }
 
 /// Auto-detect the first non-loopback IPv4 address by opening a UDP
@@ -1709,6 +1727,18 @@ pub async fn run(cmd: CaptainCommand) -> anyhow::Result<()> {
             local_ip,
             catalog_paths,
         } => {
+            // Pre-flight (design §3.16): the replacement supervisor must
+            // exist BEFORE it replaces anything. A missing binary is a
+            // refusal, never a teardown of the fleet.
+            let replacement = find_captain_binary();
+            if !replacement.is_file() {
+                anyhow::bail!(
+                    "captain binary not found at {}. Build it first \
+                     (make build-starters); refusing to stop the running fleet \
+                     without a replacement.",
+                    replacement.display()
+                );
+            }
             if find_captain_pid().is_some() {
                 let signed_in = if platform_bootstrapped() {
                     require_signed_in("captain restart", &transport).is_ok()
