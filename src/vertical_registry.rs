@@ -606,8 +606,7 @@ pub async fn init_vertical(path: &str) -> anyhow::Result<()> {
 
     println!("Initializing vertical: {} ({})", registry.vertical, path);
 
-    let sentin8_domain =
-        std::env::var("SENTIN8_DOMAIN").unwrap_or_else(|_| "local.sentin8.dev".to_string());
+    let sentin8_domain = crate::config::domain();
     let db_url = std::env::var("DATABASE_URL")
         .unwrap_or_else(|_| "postgres://sentin8@localhost:5432/sentin8".to_string());
 
@@ -1296,8 +1295,7 @@ pub async fn register_with_fragments(
         .map(|p| p.to_path_buf())
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
 
-    let sentin8_domain =
-        std::env::var("SENTIN8_DOMAIN").unwrap_or_else(|_| "local.sentin8.dev".to_string());
+    let sentin8_domain = crate::config::domain();
 
     // Create all registration tables (idempotent - always runs, even in
     // self-describing mode, because register_service_from_registration

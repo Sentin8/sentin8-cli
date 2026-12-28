@@ -32,8 +32,7 @@ pub async fn execute(
         .unwrap_or_else(|_| "postgres://sentin8@localhost:5432/sentin8".to_string());
     let pool = sentin8::config::pg_pool::connect(&db_url).await?;
 
-    let sentin8_domain =
-        std::env::var("SENTIN8_DOMAIN").unwrap_or_else(|_| "local.sentin8.dev".to_string());
+    let sentin8_domain = crate::config::domain();
 
     // Resolve by colon identity (architecture-principles.md §6.0): the
     // bare name maps to the platform identity `sentin8:{service}`, or an

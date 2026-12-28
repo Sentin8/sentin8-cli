@@ -149,6 +149,8 @@ SSE/HTTP status streams from captain (upgrade/startup/shutdown progress).
 6. Registry-declared service subcommands work without a CLI rebuild.
 7. All identity-requiring commands fail closed without a signed-in
    operator.
+8. Pointing the CLI at a fleet is one decision - `SENTIN8_DOMAIN` - and
+   no stored or compiled value can silently send it to a different one.
 
 ## 10. Open Business Questions
 

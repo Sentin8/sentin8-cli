@@ -311,6 +311,28 @@ namespace.
   action requires the signed-in operator. `db bootstrap` refuses to run
   on an initialized platform (the scout + table-presence guard also
   catches half-finished bootstraps).
+
+- **Everything the CLI dials derives from `SENTIN8_DOMAIN`.** The CLI is
+  an operator tool that may be pointed at any fleet, so its target
+  hosts are DERIVED, never stored as literals: `config::domain()` reads
+  `SENTIN8_DOMAIN` (via the SDK `Sentin8Config::from_env`, honouring the
+  TOML/env layer), and every service base URL is built as
+  `https://{subdomain}.ops.sys.{domain}` (auth `auth`, sys `sys`, func
+  `func`) or resolved from the runtime registry's `subdomain` column
+  (services, secrets). A `local.sentin8.dev` literal is a defect: it
+  silently sends a suite or a signed-in operator to a fleet that is not
+  the one in front of them.
+
+  Precedence is: an explicit base-URL override
+  (`SENTIN8_SENTIN8_AUTH_URL` / `SENTIN8_SENTIN8_FUNC_URL` /
+  `SENTIN8_SYS_URL`, or `config set <key> <value>`) then the derived
+  URL from `SENTIN8_DOMAIN` - the derived value is the DEFAULT, not a
+  fallback. An explicit override whose host is outside the configured
+  fleet domain is used as given (an operator may deliberately point at
+  one host), but the CLI never *supplies* a stale domain on its own:
+  the persisted `sentin8_auth_url` is only consulted when it lies
+  inside the configured fleet domain, so a config pin written by an
+  earlier domain switch cannot outrank `SENTIN8_DOMAIN`.
 - **SQL loading**: platform SQL is embedded (`include_str!`); service SQL
   is runtime-loaded from `--sql-dir` paths (the CLI binary stays
   decoupled from any service's schema).
@@ -492,6 +514,10 @@ command run; enrollment merges fragments in memory before upserting
 4. All enrollment upserts are idempotent - convergence on re-run.
 5. The operator token never leaves the local store; secrets flow
    by-reference.
+6. Every service URL derives from `SENTIN8_DOMAIN` - no compiled-in
+   domain literal and no stale persisted URL can outrank it.
+7. The persisted `sentin8_auth_url` is honoured only inside the
+   configured fleet domain; `~/sentin8/config` never pins a fleet.
 
 ## 9. Testing Strategy
 

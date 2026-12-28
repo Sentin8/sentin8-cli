@@ -89,6 +89,14 @@ The CLI library validates JSON tenant environment blueprints, checks draft
 revisions, and compares requested service flags against a supplied snapshot.
 These operations do not resolve a tenant or call an owner service.
 
+Every target host the CLI dials derives from `SENTIN8_DOMAIN` (the fleet's
+own `.env`): `auth`, `sys`, and `func` base URLs are built from the SDK
+platform domain, and the registry-declared services are built from their
+`subdomain` row. An explicit `SENTIN8_SENTIN8_AUTH_URL` (or `config set
+sentin8_auth_url <url>`) overrides it, but a stored URL outside the
+configured fleet domain is ignored - a config pin left by an earlier
+domain switch can never route an operator to a previous fleet.
+
 `migrations/platform.sql` lives here - the cluster-wide role and
 platform-schema definitions the whole tree depends on. See `DESIGN.md`
 for the enrollment pipeline and the SDD §2.4 schedules provisioning;

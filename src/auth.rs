@@ -365,7 +365,7 @@ pub async fn signup(
     let hostname = reqwest::Url::parse(&sentin8_auth_url)
         .ok()
         .and_then(|u| u.host_str().map(str::to_string))
-        .unwrap_or_else(|| "auth.ops.sys.local.sentin8.dev".to_string());
+        .unwrap_or_else(|| crate::config::platform_url("sentin8:auth"));
 
     let client = verified_https_client();
 
@@ -548,9 +548,11 @@ fn save_credentials(creds: &Credentials) -> anyhow::Result<()> {
 /// `GET /v1/scopes/catalog` endpoint. Returns a space-separated string
 /// of all distinct scopes. Falls back to an empty string if unreachable.
 async fn discover_command_scopes() -> String {
-    // Resolve the sys service URL from the config or environment.
+    // Resolve the sys service URL from the environment or the fleet domain.
     let sys_url = std::env::var("SENTIN8_SYS_URL")
-        .unwrap_or_else(|_| "https://sys.ops.sys.local.sentin8.dev".to_string());
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or_else(|| crate::config::platform_url("sentin8:sys"));
 
     // Query the scope catalog - this is a public endpoint that doesn't
     // require authentication (it returns the platform's well-known scopes).

@@ -102,13 +102,58 @@ pub fn get(key: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Get the configured func URL (config file or env var or default).
+/// The fleet's configured root domain (`SENTIN8_DOMAIN`).
+///
+/// Read through the SDK config layer so the TOML/env precedence matches
+/// every other consumer: the CLI targets the fleet it was pointed at, never
+/// a compiled-in default (DESIGN.md §5 "Everything the CLI dials derives
+/// from SENTIN8_DOMAIN").
+pub fn domain() -> String {
+    sentin8::config::Sentin8Config::from_env().domain().to_string()
+}
+
+/// The platform service base URL for `service` (canonical colon identity,
+/// e.g. `sentin8:auth`), derived from the configured fleet domain.
+pub fn platform_url(service: &str) -> String {
+    let cfg = sentin8::config::Sentin8Config::from_env();
+    format!("https://{}", cfg.platform_domain(service))
+}
+
+/// Whether a stored/overridden URL points inside the configured fleet
+/// domain. A URL outside it belongs to a previous fleet and must never
+/// outrank `SENTIN8_DOMAIN`.
+fn inside_fleet(url: &str, domain: &str) -> bool {
+    reqwest::Url::parse(url)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_string))
+        .is_some_and(|host| sentin8::config::is_fleet_hostname(&host, domain))
+}
+
+/// Non-empty environment value for `key`, if set.
+fn env_nonempty(key: &str) -> Option<String> {
+    std::env::var(key)
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+}
+
+/// Get the configured func URL.
+///
+/// Precedence: the explicit `SENTIN8_SENTIN8_FUNC_URL` override, then a
+/// persisted `sentin8_func_url` inside the configured fleet domain, then the
+/// derived `https://func.ops.sys.{domain}`.
 pub fn sentin8_func_url() -> String {
-    let config = Sentin8Config::load();
-    config
+    if let Some(url) = env_nonempty("SENTIN8_SENTIN8_FUNC_URL") {
+        return url;
+    }
+    let domain = domain();
+    if let Some(url) = Sentin8Config::load()
         .sentin8_func_url
-        .or_else(|| std::env::var("SENTIN8_SENTIN8_FUNC_URL").ok())
-        .unwrap_or_else(|| "https://sentin8-func.ops.sys.local.sentin8.dev".into())
+        .filter(|u| inside_fleet(u, &domain))
+    {
+        return url;
+    }
+    platform_url("sentin8:func")
 }
 
 /// Get the configured captain URL (config file or env var or default).
@@ -120,11 +165,21 @@ pub fn captain_url() -> String {
         .unwrap_or_else(|| format!("http://localhost:{}", sentin8::config::captain_port()))
 }
 
-/// Get the configured auth URL (config file or env var or default).
+/// Get the configured auth URL.
+///
+/// Precedence: the explicit `SENTIN8_SENTIN8_AUTH_URL` override, then a
+/// persisted `sentin8_auth_url` inside the configured fleet domain, then the
+/// derived `https://auth.ops.sys.{domain}`.
 pub fn sentin8_auth_url() -> String {
-    let config = Sentin8Config::load();
-    config
+    if let Some(url) = env_nonempty("SENTIN8_SENTIN8_AUTH_URL") {
+        return url;
+    }
+    let domain = domain();
+    if let Some(url) = Sentin8Config::load()
         .sentin8_auth_url
-        .or_else(|| std::env::var("SENTIN8_SENTIN8_AUTH_URL").ok())
-        .unwrap_or_else(|| "https://auth.ops.sys.local.sentin8.dev".into())
+        .filter(|u| inside_fleet(u, &domain))
+    {
+        return url;
+    }
+    platform_url("sentin8:auth")
 }

@@ -96,8 +96,7 @@ pub enum SecretsCommand {
 /// Resolve the secrets service base URL from the runtime registry (zero
 /// hardcoded URLs - same lookup as `call.rs`).
 async fn resolve_base_url(pool: &sqlx::PgPool) -> anyhow::Result<String> {
-    let sentin8_domain =
-        std::env::var("SENTIN8_DOMAIN").unwrap_or_else(|_| "local.sentin8.dev".to_string());
+    let sentin8_domain = crate::config::domain();
     let row: Option<(String,)> = sqlx::query_as(
         "SELECT subdomain FROM vertical_services
          WHERE service_type = $1 OR service_type = $2

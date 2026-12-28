@@ -131,8 +131,7 @@ async fn resolve_service_url(command: &str) -> anyhow::Result<String> {
     // (e.g. `auth` → `sentin8:auth`); for vertical services it's
     // `{vertical}:{command}` (e.g. `example:ledger`). We match exact identity
     // or identity suffix (`:command`), preferring the platform identity.
-    let sentin8_domain =
-        std::env::var("SENTIN8_DOMAIN").unwrap_or_else(|_| "local.sentin8.dev".to_string());
+    let sentin8_domain = crate::config::domain();
 
     let identity = format!("sentin8:{}", command);
     let suffix_pattern = format!("%:{}", command);
