@@ -439,9 +439,9 @@ async fn main() -> anyhow::Result<()> {
     //
     // The workspace reqwest uses rustls-tls-native-roots-no-provider and
     // panics without a provider, and the PQ verification graft
-    // (PQCLIENT-1) is required so outbound HTTPS verifies ML-DSA chains.
+    // is required so outbound HTTPS verifies ML-DSA chains.
     //
-    // CLIENT-shaped, not the platform one (TLSCLI-1): the CLI dials fleets
+    // CLIENT-shaped, not the platform one the CLI dials fleets
     // it did not start in and has no guarantee the operator env (and its
     // SENTIN8_TLS_PQ_MODE) is loaded - the platform provider is
     // mode-keyed and its unset default is `exclusive` (ML-KEM only),

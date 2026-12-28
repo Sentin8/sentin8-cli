@@ -159,7 +159,7 @@ flowchart TD
   loop skips its own type, and the singleton placement gate refuses any
   second supervisor spawn.
 
-#### 4.2a The binary-path registration contract (BINPATH-1)
+#### 4.2a The binary-path registration contract
 
 `vertical enroll` is the sole resolver and writer of where a service's
 executable lives. The captain consumes and never searches.
@@ -207,7 +207,7 @@ flowchart TD
   connection needs (`pg_ident.conf` `pgm` map, `auth.m2m_scope_grants`,
   Valkey ACL users) all live on the destroyed plane. Provisioning them
   inside the boot the operator already runs removes the entire
-  "forgot to enroll repo X" class (SIGNENROLL-1/2, the 2026-10-27/28/29
+  "forgot to enroll repo X" class (the 2026-10-27/28/29
   sign + cli-producer crash-loops after every reset).
 - **Derivation, not a list**: the fragment set comes from the binary
   prefix the invoking Makefile already exports. A repo joins the boot
@@ -267,7 +267,7 @@ namespace.
 
 ## 5. Cross-Cutting Concerns
 
-- **The CLI dials fleets it did not start (TLSCLI-1).** The CLI installs the
+- **The CLI dials fleets it did not start.** The CLI installs the
   CLIENT-shaped TLS provider (`install_client_provider`, tls README "Two
   installers, two postures"), not the mode-keyed platform one. The
   difference is the key-exchange OFFER: the platform provider matches the

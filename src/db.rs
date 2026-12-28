@@ -535,7 +535,7 @@ pub async fn seed_listings(apps_dirs: &Option<String>) -> anyhow::Result<()> {
         let roles = json.get("roles").cloned().unwrap_or(serde_json::json!([]));
         let default_signup_role = json.get("default_signup_role").and_then(|v| v.as_str());
 
-        // Upsert by (app_slug, channel) - APP-4: a listing row is a
+        // Upsert by (app_slug, channel) -: a listing row is a
         // (slug, channel) release; the manifest may pin `version` and
         // `channel` (defaults 0.0.0 / stable).
         let version = json

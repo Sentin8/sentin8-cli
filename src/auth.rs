@@ -21,8 +21,8 @@ pub fn verified_https_client() -> reqwest::Client {
     let builder = reqwest::Client::builder();
     // The published platform chain copy (`{secrets}/acme-ca/root-ca.crt`,
     // root + intermediate) - the PUBLIC, mode-agnostic trust anchor
-    // `make infra-tls` republishes from the active family (INFRAFIX-1).
-    // The legacy `{acme_dir}/ca/root-ca.crt` path is dead since PQCA-1
+    // `make infra-tls` republishes from the active family.
+    // The legacy `{acme_dir}/ca/root-ca.crt` path is dead since 
     // moved the CA stores to per-mode dirs.
     //
     // `try_platform_ca_path()` only reports an OPERATOR-SET env override;
@@ -804,7 +804,7 @@ pub async fn get_cli_producer_transport(auth_url: &str) -> anyhow::Result<reqwes
         .unwrap_or_else(|| {
             // The published platform chain copy - mode-agnostic and
             // public (the legacy `{acme_dir}/ca/root-ca.crt` path is dead
-            // since PQCA-1's per-mode split).
+            // since its per-mode split).
             format!("{}/acme-ca/root-ca.crt", sentin8::config::secrets_dir())
         });
     let cert =
@@ -846,9 +846,9 @@ fn ensure_bootstrap_enrollment_for_mint() -> anyhow::Result<()> {
     // A standalone CLI has neither - derive the PUBLISHED CHAIN COPY
     // (`{secrets}/acme-ca/root-ca.crt`) and export it for THIS process so
     // the identity channels never abort on a missing env var. The copy is
-    // the mode-agnostic public anchor `make infra-tls` maintains
-    // (INFRAFIX-1); the legacy `{acme_dir}/ca/root-ca.crt` is dead since
-    // PQCA-1's per-mode split.
+    // the mode-agnostic public anchor `make infra-tls` maintains;
+    // the legacy `{acme_dir}/ca/root-ca.crt` is dead since
+    // its per-mode split.
     let secrets_dir = sentin8::config::secrets_dir();
     let derived = format!("{secrets_dir}/acme-ca/root-ca.crt");
     for var in ["SENTIN8_TLS_CA_PEM", "SENTIN8_TLS_CLIENT_CA_PEM"] {

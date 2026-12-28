@@ -169,7 +169,7 @@ pub enum CaptainCommand {
 /// the "manual intervention required" list after the instance table -
 /// the operator sees WHICH services are down and WHERE the boot error
 /// lives without opening any other surface. Cleared automatically when
-/// the service reaches `Active` again (or via CAPT-ALERT-2's
+/// the service reaches `Active` again (via its
 /// last-resort respawner recovering it).
 #[derive(Debug, Deserialize)]
 #[allow(dead_code)]
@@ -204,7 +204,7 @@ struct ServiceInstance {
     started_at: Option<i64>,
     #[serde(default)]
     version: String,
-    /// Compile-time build hash (CAPTAIN-4) - shown as `{version}.{build}`
+    /// Compile-time build hash - shown as `{version}.{build}`
     /// in the VERSION column so operators can verify WHICH binary runs.
     #[serde(default)]
     build_hash: String,
@@ -283,7 +283,7 @@ fn parse_scope_list(arg: Option<&str>) -> Vec<String> {
         .collect()
 }
 
-/// Find the sentin8-captain binary (BINPATH-1).
+/// Find the sentin8-captain binary.
 ///
 /// The CLI's own group layout is the only place it may look for the
 /// SUPERVISOR: the captain is not a registered service (it is the
@@ -774,7 +774,7 @@ async fn provision_platform_fragments() {
         );
         return;
     }
-    // (BINPATH-1) The fragment set comes from the enrollment RECORD, not
+    // The fragment set comes from the enrollment RECORD, not
     // an env var: every successful platform enroll stamps its fragment
     // repo dirs under `captain:enrolled_fragments:sentin8`, and the cold
     // boot re-runs exactly that set. The set is a record of what was
@@ -915,7 +915,7 @@ async fn start_captain_server(
     };
 
     let mut cmd = std::process::Command::new(&binary);
-    // (BINPATH-1) no binary search path is exported to the spawned captain:
+    // no binary search path is exported to the spawned captain:
     // it resolves every instance's binary from the enrollment-recorded
     // `captain:binary:{service_type}` keys (captain DESIGN §2.0).
     cmd.env("SENTIN8_CAPTAIN_LOCAL_IP", &resolved_ip)
@@ -969,7 +969,7 @@ async fn start_captain_server(
         let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
         format!("{home}/.sentin8/acme")
     });
-    // PQCA-1: the acme data dir is per-PQ-mode (`{base}/{pq_mode}`) - the
+    // the acme data dir is per-PQ-mode (`{base}/{pq_mode}`) - the
     // SDK's `acme_data_dir_mode` resolves the ACTIVE mode dir so the CA
     // path always matches the mode the acme service itself reads.
     let root_ca = format!(
@@ -1809,9 +1809,9 @@ pub async fn run(cmd: CaptainCommand) -> anyhow::Result<()> {
                         "-------", "-----", "---", "---", "---", "----", "------", "---", "------", "------", "-------", "---", "---"
                     );
                     for inst in &instances {
-                        // CAPTAIN-4: `{version}.{build_hash}` when both are
+                        // `{version}.{build_hash}` when both are
                         // captured from the health endpoint.
-                        // CAPTAIN-10: dev builds fall back to the crate
+                        // dev builds fall back to the crate
                         // version for the hash (`SENTIN8_BUILD_HASH` unset -
                         // packaging sets it), so the pair would render as a
                         // duplicated `0.1.0.0.1.0`. When build == version the

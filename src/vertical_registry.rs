@@ -48,7 +48,7 @@ pub struct VerticalRegistry {
     #[serde(default = "default_kind")]
     pub kind: String,
     pub services: Vec<RegistryService>,
-    /// Vertical-wide env vars (REG-9 / design `sentin8-service-self-registration-design.md`
+    /// Vertical-wide env vars (design `sentin8-service-self-registration-design.md`
     /// §3.5): merged into EVERY service's captain catalog `extra_env` at
     /// enroll/add-catalog time, with the per-service `services[].extra_env`
     /// value winning on key conflict. Lets a vertical set env vars as a whole
@@ -57,7 +57,7 @@ pub struct VerticalRegistry {
     /// is unchanged (platform-propagated vars still win over catalog values).
     #[serde(default)]
     pub extra_env: std::collections::HashMap<String, String>,
-    /// Directory containing app folders with `app.json` files (SELFREG-10).
+    /// Directory containing app folders with `app.json` files.
     /// Defaults to `"apps"` (i.e. `{vertical_root}/apps/*/app.json`).
     /// Can be overridden for non-standard layouts.
     #[serde(default = "default_apps_dir")]
@@ -154,7 +154,7 @@ pub struct RegistryService {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub source_dir: String,
     /// Executable name for `--print-registration` + captain catalog spawn.
-    /// Defaults to `service_type` (REG-7: binary == service_type in 47/47
+    /// Defaults to `service_type` (binary == service_type in 47/47
     /// services platform-wide - set only as an override, e.g. a `-worker`
     /// suffix split or an explicit path). The CLI resolves it via
     /// `resolve_binary_path` (the entry's own repo dir →
@@ -164,7 +164,7 @@ pub struct RegistryService {
     pub binary: String,
     /// Subdomain label for this service's hostname (e.g. `func` for
     /// `func.ops.sys.local.sentin8.dev`). Defaults to `service_type`
-    /// (REG-7: trivial mapping in all verticals - the sentin8 platform
+    /// (trivial mapping in all verticals - the sentin8 platform
     /// registry overrides it to short labels `auth`/`db`/`sys`, which are
     /// the ONLY legitimate overrides). The binary's
     /// `--print-registration --section=service` also emits it; a
@@ -173,7 +173,7 @@ pub struct RegistryService {
     pub subdomain: String,
     #[serde(default)]
     pub health_path: Option<String>,
-    /// Certificate exposure (TLS-EXPOSURE-1, acme DESIGN §4.1b). Empty or
+    /// Certificate exposure (acme DESIGN §4.1b). Empty or
     /// `internal` keeps the service on the platform CA; `external`
     /// declares that an unmanaged browser reaches it, so its leaf must be
     /// signed by a public CA. Published at enroll to `tls:exposure`.
@@ -207,7 +207,7 @@ pub struct RegistryService {
     pub extra_env: std::collections::HashMap<String, String>,
     /// Default Shield policy sets declared for this service (Phase 28,
     /// design/sentin8-policy-technical-design.md §3.2). Upserted into
-    /// `policy_sets` by `vertical init`/`enroll` (POLICY-CLI-2);
+    /// `policy_sets` by `vertical init`/`enroll`;
     /// `origin='platform'` - tenant-authored rows are never touched.
     #[serde(default)]
     pub policies: Vec<RegistryPolicySet>,
@@ -246,7 +246,7 @@ pub struct RegistryTelemetryProperty {
 /// `service` is derived from the containing service's `service_type`; for
 /// vertical-wide entries (`policies`) the entry carries an explicit
 /// `service` (colon service_type). The CLI validates the Shield text at
-/// enroll time (POLICY-CLI-1).
+/// enroll time.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RegistryPolicySet {
     /// Owning service (colon service_type) - REQUIRED for vertical-wide
@@ -301,7 +301,7 @@ fn default_start_priority_reg() -> i16 {
     40
 }
 
-/// REG-7: `binary` defaults to `service_type` - a service's executable is
+/// `binary` defaults to `service_type` - a service's executable is
 /// named after the service unless explicitly overridden.
 fn default_binary_from_service_type() -> String {
     // Placeholder replaced at deserialize-time via serde's `default` fn
@@ -311,7 +311,7 @@ fn default_binary_from_service_type() -> String {
     String::new()
 }
 
-/// REG-7: `subdomain` defaults to `service_type` (normalized in
+/// `subdomain` defaults to `service_type` (normalized in
 /// `load_registry` - empty string means "unset").
 fn default_subdomain_from_service_type() -> String {
     String::new()
@@ -518,7 +518,7 @@ pub fn load_registry(path: &str) -> anyhow::Result<VerticalRegistry> {
         .map_err(|e| anyhow::anyhow!("failed to read registry file {path}: {e}"))?;
     let mut registry: VerticalRegistry = serde_json::from_str(&json)
         .map_err(|e| anyhow::anyhow!("failed to parse registry file {path}: {e}"))?;
-    // REG-7: `binary`/`subdomain` default to `service_type`. The serde
+    // `binary`/`subdomain` default to `service_type`. The serde
     // default fns emit an empty string (they cannot see sibling fields);
     // normalize here so the rest of the code sees a resolved value and
     // treats empty as "unset" (legacy fallback / subdomain override check).
@@ -744,7 +744,7 @@ pub async fn init_vertical(path: &str) -> anyhow::Result<()> {
         }
     }
 
-    // Filesystem fallback (legacy, REG-3): only when a service entry has no
+    // Filesystem fallback (legacy): only when a service entry has no
     // resolved binary and the registry still declares sql_dirs. Kept for
     // pre-SELFREG verticals; no vertical ships a sql_dirs anymore.
     if registry.services.iter().any(|s| s.binary.is_empty()) {
@@ -800,7 +800,7 @@ pub async fn init_vertical(path: &str) -> anyhow::Result<()> {
         total_applied, registry.vertical
     );
 
-    // Phase 28 (POLICY-CLI-2) + seed declarative Shield policy sets
+    // Phase 28 + seed declarative Shield policy sets
     // into `policy_sets` (design/sentin8-policy-technical-design.md §3.2)
     // and ReBAC relation tuples into `policy_relations` (§3.1c).
     // Registration-declared sections win (SELFREG - the binary is the source
@@ -1126,7 +1126,7 @@ pub async fn register_with_fragments(
             .await
             .map_err(|e| anyhow::anyhow!("SADD known verticals: {e}"))?;
     }
-    // Also register the singular `vertical` field (SELFREG-11: `verticals` is
+    // Also register the singular `vertical` field (`verticals` is
     // deprecated - `vertical` is the sole identifier going forward).
     if !registry.verticals.contains(&registry.vertical) {
         bootstrap_conn
@@ -1139,7 +1139,7 @@ pub async fn register_with_fragments(
         registry.vertical
     );
 
-    // BINPATH-1: stamp the fragment REPO DIRS this pass registered, so
+    // stamp the fragment REPO DIRS this pass registered, so
     // provision-on-boot can re-run exactly this set from the enrollment
     // record instead of an env var (cli DESIGN §4.2a). Recorded for the
     // PLATFORM vertical only - the platform's cold boot converges its
@@ -1223,7 +1223,7 @@ pub async fn register_with_fragments(
     .execute(&pool)
     .await?;
 
-    // Certificate exposure (TLS-EXPOSURE-1, acme DESIGN §4.1b): the
+    // Certificate exposure (acme DESIGN §4.1b): the
     // service's own declaration of whether an unmanaged browser reaches
     // it. `internal` (the default) keeps it on the platform CA.
     sqlx::query(
@@ -1288,7 +1288,7 @@ pub async fn register_with_fragments(
     .execute(&pool)
     .await?;
 
-    // SELFREG-8/9: For services with a `binary` field, use `--print-registration`
+    // For services with a `binary` field, use `--print-registration`
     // to get all registration data from the service itself. This is the
     // self-describing path - the service IS the source of truth.
     let vertical_root = std::path::Path::new(path)
@@ -1374,7 +1374,7 @@ pub async fn register_with_fragments(
     let valkey_conn = open_admin_valkey_conn(&valkey_url).await?;
 
     let mut self_described = 0;
-    // REG-7: service_types that successfully self-described - the legacy
+    // service_types that successfully self-described - the legacy
     // JSON loop below must skip exactly these (binary is now defaulted to
     // service_type, so "has binary" no longer identifies them).
     let mut self_described_types: std::collections::HashSet<String> =
@@ -1571,7 +1571,7 @@ pub async fn register_with_fragments(
         let consent_json =
             run_print_registration(&svc.service_type, Some(svc), "consent", &vertical_root).await?;
 
-        // f2. Get audit_findings (SELFREG-16).
+        // f2. Get audit_findings.
         let audit_findings_json = run_print_registration(
             &svc.service_type,
             Some(svc),
@@ -1580,7 +1580,7 @@ pub async fn register_with_fragments(
         )
         .await?;
 
-        // f3. Get service_actions (SELFREG-17).
+        // f3. Get service_actions.
         let service_actions_json = run_print_registration(
             &svc.service_type,
             Some(svc),
@@ -1594,7 +1594,7 @@ pub async fn register_with_fragments(
             run_print_registration(&svc.service_type, Some(svc), "m2m_grants", &vertical_root)
                 .await?;
 
-        // f4. Get openapi spec and derive CLI commands from it (SELFREG-18).
+        // f4. Get openapi spec and derive CLI commands from it.
         let openapi_json =
             run_print_registration(&svc.service_type, Some(svc), "openapi", &vertical_root).await?;
 
@@ -1642,14 +1642,14 @@ pub async fn register_with_fragments(
         }
 
         // (Phase 2 - declarative policy/relation/trigger seeding moved AFTER
-        // the loop: REG-13, incident 2026-09-07. The policy tables and the
+        // the loop: incident 2026-09-07. The policy tables and the
         // bootstrap env row are owned by sys's init.sql and the policy
         // events are inbox-first into bus's sentin8_bus_inbox, so seeding
         // here would reference tables that do not exist yet - registry
         // order is not a dependency order.)
 
         // g. If the registry JSON declares a subdomain override (non-default,
-        // REG-7: empty means unset → binary's own emission wins), inject it
+        // empty means unset → binary's own emission wins), inject it
         // into the service_json so it takes precedence over the binary's
         // output (which no longer emits subdomain).
         let mut service_json = service_json;
@@ -1662,7 +1662,7 @@ pub async fn register_with_fragments(
             }
         }
 
-        // g2. TLS-EXPOSURE-1: the certificate exposure is declared in
+        // g2.: the certificate exposure is declared in
         // `service-registration.json`, NOT in the binary's
         // `--print-registration` output (a service describes its SHAPE;
         // how its leaf is signed is an enrollment decision). Inject the
@@ -1744,7 +1744,7 @@ pub async fn register_with_fragments(
         );
     }
 
-    // BINPATH-1: publish each service's resolved binary path to the
+    // publish each service's resolved binary path to the
     // captain's registration plane. The captain never searches for a
     // binary - it reads `captain:binary:{service_type}` at spawn and at
     // upgrade (cli DESIGN §4.2a). This is the ONLY writer of that key;
@@ -1766,7 +1766,7 @@ pub async fn register_with_fragments(
                     println!("    binary path: {} → {}", svc.service_type, path.display());
                 }
                 other => {
-                    // BINPATH-1 refuse-on-unresolvable, with the
+                    // refuse-on-unresolvable, with the
                     // unbuilt-repo exception the self-describe probe
                     // already defines (a never-built repo keeps its
                     // registry-JSON definition).
@@ -2092,7 +2092,7 @@ pub async fn register_with_fragments(
         );
     }
 
-    // Phase 2 - declarative seeding (REG-13, incident 2026-09-07): policy
+    // Phase 2 - declarative seeding (incident 2026-09-07): policy
     // sets, relation tuples, and event triggers are seeded AFTER all
     // self-described SQL above has been applied, never inline per-service.
     // The policy tables (`sys.policy_sets` / `_relations`) and
@@ -2165,7 +2165,7 @@ pub async fn register_with_fragments(
     // Legacy JSON-based registration - only for services that did NOT
     // successfully self-describe above (binary missing on disk or no
     // --print-registration support). When all services self-describe,
-    // this block is skipped (SELFREG-20).
+    // this block is skipped.
     let has_legacy = registry
         .services
         .iter()
@@ -2180,7 +2180,7 @@ pub async fn register_with_fragments(
 
         for svc in &registry.services {
             // Skip services that successfully self-described above
-            // (REG-7: binary now defaults to service_type, so presence of
+            // (binary now defaults to service_type, so presence of
             // a binary no longer distinguishes the self-described ones).
             if self_described_types.contains(&svc.service_type) {
                 continue;
@@ -2211,7 +2211,7 @@ pub async fn register_with_fragments(
             };
             let health_path = svc.health_path.as_deref().unwrap_or("/v1/health");
 
-            // TLS-EXPOSURE-1: normalize the declaration; anything that is
+            // normalize the declaration; anything that is
             // not explicitly `external` is internal (fail-safe).
             let exposure = if svc.exposure.eq_ignore_ascii_case("external") {
                 "external"
@@ -2342,7 +2342,7 @@ pub async fn register_with_fragments(
         // `--print-registration --section=admin_scopes` output (written by
         // `register_service_from_registration`, which handles both the
         // tuple and object JSON shapes). No registry JSON declares
-        // `admin_scopes` anymore (REG-12): a JSON-side write path would
+        // `admin_scopes` anymore a JSON-side write path would
         // duplicate the vocabulary and drift from the handlers' gate scopes
         // (the 2026-09-06 post:write 403 incident).
 
@@ -2524,7 +2524,7 @@ pub async fn register_with_fragments(
     if has_legacy && !registry.apps.is_empty() {
         register_apps(&registry, path, &valkey_conn, &pool).await?;
     }
-    // SELFREG-10: Scan apps/*/app.json for self-describing apps (always runs).
+    // Scan apps/*/app.json for self-describing apps (always runs).
     let app_json_count = register_apps_from_dir(
         path,
         &registry.apps,
@@ -2772,7 +2772,7 @@ async fn replicate_registry_to_substrate(
     Ok(())
 }
 
-/// Phase 28 (POLICY-CLI-1/2): upsert declarative Shield policy sets from the
+/// Phase 28 (): upsert declarative Shield policy sets from the
 /// registry into `policy_sets` (design/sentin8-policy-technical-design.md
 /// §3.2). Runs during BOTH `vertical init` (seeds the bootstrap env) and
 /// `vertical enroll` (re-upserts).
@@ -2921,7 +2921,7 @@ async fn upsert_registry_policies(
 }
 
 /// Upsert the registry's ReBAC relation tuples into `policy_relations`
-/// (Phase 28 §3.1c - POLICY-CLI-2). Same semantics as policy sets: rows are
+/// (Phase 28 §3.1c). Same semantics as policy sets: rows are
 /// env-scoped to the bootstrap (system) env, `origin='platform'` rows are
 /// overwritten with the registry version, `origin='tenant'` rows are never
 /// touched. The relation event envelope rides the same outbox helper.
@@ -3297,7 +3297,7 @@ async fn merge_into_captain(registry: &VerticalRegistry, registry_path: &str) {
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
 
     // Build catalog entries with resolved absolute binary paths. Vertical-wide
-    // `extra_env` (REG-9) is merged under each service's own map - the
+    // `extra_env` is merged under each service's own map - the
     // per-service value wins on key conflict.
     //
     // BINARY RESOLUTION (the merge had been silently merging ZERO services
@@ -3414,7 +3414,7 @@ async fn merge_into_captain(registry: &VerticalRegistry, registry_path: &str) {
     }
 
     // Try to call captain's merge-catalog API. Transport resolution mirrors
-    // the `captain` commands (DEVUI-2): prefer the local UDS control socket
+    // the `captain` commands prefer the local UDS control socket
     // (peer-credential auth - no bearer token required) and fall back to
     // TCP + operator token. The TCP path is fragile here: the token is
     // attached best-effort, and after an Auth restart (JWKS rotation) the
@@ -3625,7 +3625,7 @@ async fn publish_composition_fragments(
 }
 
 /// Scan `apps/*/app.json` files in the vertical root directory and register
-/// each app (SELFREG-10). This replaces the `apps[]` array in the registry
+/// each app. This replaces the `apps[]` array in the registry
 /// JSON - each app folder has its own `app.json` with listing metadata.
 async fn register_apps_from_dir(
     registry_path: &str,
@@ -3764,7 +3764,7 @@ async fn register_apps_from_dir(
             .and_then(|v| v.as_str())
             .unwrap_or("");
 
-        // APP-4: a listing row is a (slug, channel) release; the
+        // a listing row is a (slug, channel) release; the
         // manifest may pin `version` and `channel` (defaults 0.0.0/stable).
         let version = listing
             .get("version")
@@ -3873,7 +3873,7 @@ async fn register_apps_from_dir(
 }
 
 /// Run a service binary with `--print-registration --section=<section>` and
-/// return the parsed JSON output (SELFREG-8/9).
+/// return the parsed JSON output ().
 ///
 /// Three outcomes, and only two of them are non-fatal:
 ///
@@ -3884,7 +3884,7 @@ async fn register_apps_from_dir(
 /// | `Err` | the binary resolved but did not answer correctly |
 ///
 /// `Err` covers a non-zero exit (a binary that crashes under the flag is a
-/// broken service definition - operator decision 2026-09-10, REG-15), a
+/// broken service definition - operator decision 2026-09-10), a
 /// timeout, non-JSON output, and empty stdout. It covers a timeout and empty
 /// stdout because the shell's printer always emits JSON - a section the
 /// service does not populate serializes to `[]` - so zero bytes can only mean
@@ -3968,7 +3968,7 @@ async fn run_print_registration(
     };
 
     if !output.status.success() {
-        // Strict probe (REG-15 decision - no fallback): a non-zero exit means
+        // Strict probe (decision - no fallback): a non-zero exit means
         // the service is BROKEN under the flag (e.g. its main() initializes
         // config before honoring the flag and panicked on missing env). Fail
         // the enroll loudly - a service that appears in a registry must
@@ -4090,7 +4090,7 @@ fn resolve_binary_path(
         }
     }
 
-    // 2. (BINPATH-1, retired) The SENTIN8_CAPTAIN_BINARY_PREFIX colon-chain
+    // 2. (retired) The SENTIN8_CAPTAIN_BINARY_PREFIX colon-chain
     // is deleted - resolution by probing directories does not exist. The
     // entry's own repo dir above is the authoritative answer; enrollment
     // REFUSES when it cannot resolve (fail at the contract, cli DESIGN
@@ -4100,7 +4100,7 @@ fn resolve_binary_path(
     // anchor only - the merged-aggregate /tmp layout means this fires for
     // no real fragment today. Kept as a probe (not an error) because the
     // caller distinguishes "resolved" from "absent" and reports absence
-    // itself; the BINPATH-1 refusal lives at the enroll contract.
+    // itself; the refusal lives at the enroll contract.
     for name in &names {
         for profile in profiles {
             let candidate = vertical_root.join("target").join(profile).join(name);
@@ -4172,7 +4172,7 @@ async fn provision_workload_acl_users(
             "~mchan:*".into(),
             "~m2m:workloads".into(),
             "~m2m:declared".into(),
-            // The certificate exposure map (TLS-EXPOSURE-1) - read by every
+            // The certificate exposure map - read by every
             // service, written only by the registry-writer identity.
             "~tls:exposure".into(),
             "~captain:*".into(),
@@ -4431,7 +4431,7 @@ pub(crate) async fn open_admin_valkey_conn(valkey_url: &str) -> anyhow::Result<g
 }
 
 /// Apply SQL migrations from `--print-registration --section=sql` output
-/// (SELFREG-9). Uses a `sys.vertical_migrations` table to track applied
+///. Uses a `sys.vertical_migrations` table to track applied
 /// migrations and only applies new ones (idempotent).
 async fn apply_sql_migrations(
     pool: &sqlx::PgPool,
@@ -4566,7 +4566,7 @@ async fn apply_sql_migrations(
     Ok(applied)
 }
 
-/// Register a service from `--print-registration` output (SELFREG-8).
+/// Register a service from `--print-registration` output.
 /// Called for each service binary that supports `--print-registration`.
 // The registration aggregate carries every optional section as its own
 // parameter - the natural arity of a self-describing record.
@@ -4603,7 +4603,7 @@ async fn register_service_from_registration(
         .get("health_path")
         .and_then(|v| v.as_str())
         .unwrap_or("/v1/health");
-    // TLS-EXPOSURE-1: the service's own declaration. Anything that is not
+    // the service's own declaration. Anything that is not
     // explicitly `external` is internal (fail-safe).
     let exposure = if service_json
         .get("exposure")
@@ -4829,7 +4829,7 @@ async fn register_service_from_registration(
         }
     }
 
-    // Upsert audit findings (SELFREG-16).
+    // Upsert audit findings.
     if let Some(findings) = audit_findings_json.and_then(|v| v.as_array()) {
         // Clear old findings for this vertical (idempotent re-registration).
         sqlx::query("DELETE FROM sys.vertical_audit_findings WHERE vertical = $1")
@@ -4857,7 +4857,7 @@ async fn register_service_from_registration(
         }
     }
 
-    // Upsert service actions (SELFREG-17).
+    // Upsert service actions.
     if let Some(actions) = service_actions_json.and_then(|v| v.as_array()) {
         // Clear THIS service's old actions (idempotent re-registration).
         // DELETE must be scoped by service_type - not just vertical - or a
@@ -5076,7 +5076,7 @@ async fn register_service_from_registration(
             }
         }
 
-        // TLS-EXPOSURE-1 (acme DESIGN §4.1b): publish this service's
+        // (acme DESIGN §4.1b): publish this service's
         // certificate exposure. Only `external` declarations are stored
         // (absence means internal), and each entry is published for the
         // hostnames the service actually serves: the platform plane
@@ -5090,7 +5090,7 @@ async fn register_service_from_registration(
             } else {
                 subdomain.to_string()
             };
-            // CERTPLANE-1: the PLATFORM plane stays on the platform CA even
+            // the PLATFORM plane stays on the platform CA even
             // when the service declares `external`. `{label}.ops.sys.{root}`
             // is the fleet's OWN dial target - every service reaches auth at
             // `auth.ops.sys.{root}` (JWKS, `/oauth/register`, `/oauth/token`)
@@ -5115,7 +5115,7 @@ async fn register_service_from_registration(
             // Tenant plane hostnames live in the registry's own env/org
             // tables; enroll already opened this pool.
             //
-            // CERTPLANE-1: skip any hostname that RESOLVES to the platform
+            // skip any hostname that RESOLVES to the platform
             // plane. The system org's `ops` env expands to
             // `{label}.ops.sys.{root}` under the generic
             // `{label}.{env_domain}` formula - the SAME string as
@@ -5165,7 +5165,7 @@ async fn register_service_from_registration(
         }
     }
 
-    // Derive CLI commands from the OpenAPI spec (SELFREG-18).
+    // Derive CLI commands from the OpenAPI spec.
     // Each path+method with an operationId becomes a CLI command:
     //   command   = service tag (e.g. "auth")
     //   subcommand = noun from operationId (e.g. "user")
@@ -6191,7 +6191,7 @@ mod binary_resolution_tests {
 
 #[cfg(test)]
 mod schedule_declaration_tests {
-    //! The enroll-time schedule guard (PLAT-1).
+    //! The enroll-time schedule guard.
     //!
     //! Cron posts to `{baseUrl}{internalPath}/schedules/run`, so the
     //! declaration must carry a bare prefix and a 5-field expression. Both
@@ -6259,7 +6259,7 @@ mod schedule_declaration_tests {
 
 #[cfg(test)]
 mod m2m_grant_merge_tests {
-    //! One workload, several granting services (TST-8).
+    //! One workload, several granting services.
     //!
     //! `sentin8:cron` is granted a service scope by every service whose
     //! internal schedule route it fires. The grant row is one per workload,

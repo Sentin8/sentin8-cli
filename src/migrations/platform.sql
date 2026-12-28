@@ -49,11 +49,11 @@ CREATE SCHEMA IF NOT EXISTS proxy;
 -- ── RLS helper functions (public schema - every role's search_path) ──────
 -- Called by every service before repository operations (§4.3d).
 --
--- p_stream_family (9th arg, STREAM-FAM-1/3): transaction-local
+-- p_stream_family (9th arg): transaction-local
 -- app.stream_family GUC. Under DBX the shared-inbox RLS policies that read
 -- it are retired - the GUC now only labels a producer's OWN local outbox
 -- rows (convenience: the service's context setter can stamp the family).
--- NULL preserves the role-level default (STREAM-FAM-3 clobber fix).
+-- NULL preserves the role-level default (clobber fix).
 DROP FUNCTION IF EXISTS public.sentin8_set_tenant_context(
     uuid, text, text, text, boolean, boolean, boolean, uuid
 );
@@ -83,7 +83,7 @@ BEGIN
     PERFORM set_config('app.bypass_rls', p_bypass_rls::TEXT, true);
     PERFORM set_config('app.is_env_admin', p_is_env_admin::TEXT, true);
     PERFORM set_config('app.sentin8_auth_user_id', COALESCE(p_sentin8_auth_user_id::TEXT, ''), true);
-    -- STREAM-FAM-3: NULL preserves the role/session-level default; only an
+    -- NULL preserves the role/session-level default; only an
     -- EXPLICIT argument overwrites (writing '' would clobber the role
     -- default for the rest of the connection).
     IF p_stream_family IS NOT NULL THEN
@@ -104,7 +104,7 @@ BEGIN
     PERFORM set_config('app.is_env_admin', 'false', true);
     PERFORM set_config('app.sentin8_auth_user_id', '', true);
     -- app.stream_family: re-derive the ROLE-level default from pg_roles
-    -- (STREAM-FAM-3 - a '' write would override it for the session).
+    -- (a '' write would override it for the session).
     PERFORM set_config(
         'app.stream_family',
         COALESCE(
@@ -182,15 +182,15 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql STABLE SECURITY DEFINER;
 
--- Domain resolver NOTIFY trigger function - RETIRED (SBI-SYS-1, kept as a
+-- Domain resolver NOTIFY trigger function - RETIRED (kept as a
 -- harmless no-op for old trigger rows that may survive a partial teardown):
 -- domain-changed notifications ride MemBus now
 -- (`mchan:{SYSTEM_ENV_SLUG}:sys-domain`, sys design §9/§10; membus design
 -- §4). Services subscribe via sentin8-membus; cache misses resolve through
--- sys's `GET /v1/resolve/hostname` (SBI-SYS-2) - no sys.* table grants.
+-- sys's `GET /v1/resolve/hostname` - no sys.* table grants.
 CREATE OR REPLACE FUNCTION public.sentin8_notify_domain_changed() RETURNS trigger AS $$
 BEGIN
-    RETURN NEW; -- retired: MemBus carries domain-changed (SBI-SYS-1)
+    RETURN NEW; -- retired: MemBus carries domain-changed
 END;
 $$ LANGUAGE plpgsql;
 
@@ -283,7 +283,7 @@ END $$;
 -- ── Per-role search_path (per database) ─────────────────────────────────
 -- PLATFORM-OWNED identities only. Service roles' search_paths + grants
 -- are SERVICE-OWNED: each service's init.sql / --print-registration
--- declares and applies them (self-registration REG-15; the strip was the
+-- declares and applies them (self-registration; the strip was the
 -- 2026-10-03 service-ownership pass). The bootstrap tier (roles that must
 -- exist BEFORE any service can self-describe) keeps its identity here:
 ALTER ROLE sentin8_acme_service   SET search_path = public;
@@ -296,7 +296,7 @@ ALTER ROLE sentin8_captain_service SET search_path = sys, public;
 --     Sees the schemas + registry tables and reaches tenant data ONLY
 --     through RLS (NOBYPASSRLS + FORCE RLS) - a service running under it
 --     exercises the same row policies as its OAuth role would.
---   sentin8_app_dev  - the TEST-HARNESS DSN (DBX-CLI-6): full DML across
+-- sentin8_app_dev - the TEST-HARNESS DSN full DML across
 --     the platform schemas for local tests/fixtures.
 ALTER ROLE sentin8_app     SET search_path = auth, sys, bus, post, stat, db, flow, func, cron, app, bff, secrets, storage, ai, tls, proxy, public;
 ALTER ROLE sentin8_app_dev SET search_path = auth, sys, bus, post, stat, db, flow, func, cron, app, bff, secrets, storage, ai, tls, proxy, public;

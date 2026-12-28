@@ -56,7 +56,7 @@ pub async fn print_infra() {
     println!();
 }
 
-/// Build the TLS post-quantum posture line (PQCA-1).
+/// Build the TLS post-quantum posture line.
 ///
 /// `SENTIN8_TLS_PQ_MODE` is not a cosmetic knob: it namespaces the CA
 /// hierarchy, the acme data dir, the leaf cache AND the negotiated
@@ -85,7 +85,7 @@ fn pq_mode_line() -> String {
     }
 }
 
-/// Build the platform-domain summary line (TLS-EXPOSURE-1).
+/// Build the platform-domain summary line.
 ///
 /// Prints the root the fleet derives every hostname from, and flags the
 /// two shapes that catch operators out:
@@ -114,7 +114,7 @@ fn domain_line() -> String {
     }
 }
 
-/// Build the ACME issuance summary line (TLS-EXPOSURE-1, acme DESIGN §4.1b).
+/// Build the ACME issuance summary line (acme DESIGN §4.1b).
 ///
 /// Shows which CA signs certificates, straight from the env the fleet
 /// boots with - no call to acme. Three shapes:

@@ -42,7 +42,7 @@ BEGIN
     PERFORM set_config('app.bypass_rls', p_bypass_rls::TEXT, true);
     PERFORM set_config('app.is_env_admin', p_is_env_admin::TEXT, true);
     PERFORM set_config('app.sentin8_auth_user_id', COALESCE(p_sentin8_auth_user_id::TEXT, ''), true);
-    -- STREAM-FAM-3: NULL preserves the role/session-level default; only an
+    -- NULL preserves the role/session-level default; only an
     -- EXPLICIT argument overwrites.
     IF p_stream_family IS NOT NULL THEN
         PERFORM set_config('app.stream_family', p_stream_family, true);

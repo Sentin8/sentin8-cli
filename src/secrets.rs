@@ -116,8 +116,8 @@ async fn resolve_target_env(env: Option<&str>) -> anyhow::Result<String> {
 }
 
 async fn http() -> anyhow::Result<reqwest::Client> {
-    // The platform provider (PQ verification + ML-DSA key loading,
-    // PQCLIENT-1) - idempotent, safe to call per-command.
+    // The platform provider (PQ verification + ML-DSA key loading)
+    // - idempotent, safe to call per-command.
     sentin8::tls::crypto::install_platform_provider();
     Ok(crate::auth::verified_https_client())
 }
