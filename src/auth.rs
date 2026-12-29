@@ -801,10 +801,16 @@ fn tracing_debug(msg: &str) {
 /// Returns the transport, or an error if issuance fails.
 async fn get_cli_delegator_transport(auth_url: &str) -> anyhow::Result<reqwest::Client> {
     let _ = dotenvy::dotenv();
+    // The delegation identity mints through the same bootstrap-enrollment
+    // claim as the event producer (the workload is service-owned by
+    // `sentin8:cli`) - without it a fresh machine cannot obtain the
+    // certificate (hardening §3.23.4).
+    ensure_bootstrap_enrollment_for_mint()?;
 
     let ca_cert_path = std::env::var("SENTIN8_CLI_CA_CERT_PATH")
         .ok()
         .filter(|s| !s.is_empty())
+        .or_else(sentin8::auth::m2m::try_platform_ca_path)
         .unwrap_or_else(sentin8::auth::m2m::platform_ca_path);
     let cert =
         sentin8::auth::m2m::ensure_workload_certificate(auth_url, "cli-delegator", &ca_cert_path)
