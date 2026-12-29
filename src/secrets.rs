@@ -66,7 +66,9 @@ pub enum SecretsCommand {
         env: Option<String>,
     },
     /// Resolve a secret reference URI to its value (security-audit
-    /// verification command - also surfaces stale references).
+    /// verification command - also surfaces stale references). This is the
+    /// OPERATOR path: it reveals via the audited admin route (the machine
+    /// `POST /v1/secrets/resolve` route is M2M certificate/token only).
     Resolve {
         /// Reference URI (e.g. secrets://stripe/api_key).
         #[arg(long)]
@@ -194,11 +196,19 @@ pub async fn run(command: SecretsCommand) -> anyhow::Result<()> {
         }
         SecretsCommand::Resolve { r#ref, env } => {
             let target_env = resolve_target_env(env.as_deref()).await?;
+            // The machine resolve route is M2M-only; an operator reveal
+            // goes through the audited admin reveal route, which needs the
+            // bare secret name (strip the URI scheme).
+            let secret_name = r#ref
+                .strip_prefix("secrets://")
+                .or_else(|| r#ref.strip_prefix("sentin8-secrets://"))
+                .unwrap_or(&r#ref)
+                .to_string();
             (
                 "RESOLVE",
-                None,
+                Some(secret_name),
                 target_env,
-                Some(serde_json::json!({ "ref": r#ref })),
+                Some(serde_json::json!({})),
             )
         }
         SecretsCommand::Delete { name, env } => {
@@ -262,13 +272,14 @@ pub async fn run(command: SecretsCommand) -> anyhow::Result<()> {
         ),
         "DELETE" => (
             "POST",
-            format!(
-                "/v1/admin/secrets/{}/disable",
-                path_name(&name)
-            ),
+            format!("/v1/admin/secrets/{}/disable", path_name(&name)),
             None,
         ),
-        "RESOLVE" => ("POST", "/v1/secrets/resolve".to_string(), body),
+        "RESOLVE" => (
+            "POST",
+            format!("/v1/admin/secrets/{}/reveal", path_name(&name)),
+            Some(admin_body(body.unwrap_or_default())),
+        ),
         _ => anyhow::bail!("internal: unknown action {action}"),
     };
 
