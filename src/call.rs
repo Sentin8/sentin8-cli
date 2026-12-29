@@ -75,12 +75,11 @@ pub async fn execute(
         anyhow::bail!("--env=<env_id> is required for admin endpoints");
     }
 
-    // 3. Obtain token - use the user token directly. The target_env_id is
-    // passed as a query param so the service resolves the correct tenant.
-    // Delegation is not needed because the user token already carries the
-    // required scopes (env:admin nests service-admin roles), and the
-    // service handlers read target_env_id from the query param.
-    let token = auth::get_valid_token().await?;
+    // 3. Obtain token. For a tenant target env the CLI presents a DELEGATED
+    // token minted for that env (hardening §3.23.4 - cross-env access is
+    // validated at the authorization layer and a user token is bound to its
+    // own env); the platform env keeps the stored user token.
+    let token = auth::get_token_for_env_auto(&target_env).await?;
 
     // 4. Build URL (ensure path starts with /).
     let path = if path.starts_with('/') {

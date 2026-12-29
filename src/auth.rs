@@ -751,6 +751,39 @@ pub async fn get_token_for_env(
     }
 }
 
+/// Obtain a token for a target env from the CLI's cross-env surfaces
+/// (`call` / `do`), delegating for a tenant env (hardening §3.23.4).
+///
+/// A user token is bound to the env it was minted in (the SYSTEM env for a
+/// CLI sign-in). Cross-env access requires a delegated token minted for the
+/// target env (the Delegation Gateway runs the `may_act` env-access check
+/// and downscopes to the caller's entitled scopes). The system env keeps the
+/// stored user token. If delegation fails, the user token is returned so a
+/// platform-admin caller still works (it is admitted by the platform-admin
+/// rule) and a non-admin caller gets the service's 403.
+pub async fn get_token_for_env_auto(target_env_id: &str) -> anyhow::Result<String> {
+    if is_system_env(target_env_id) {
+        return get_valid_token().await;
+    }
+    let user_token = get_valid_token().await?;
+    let user_info = decode_user_info(&user_token);
+    // Request the caller's own scopes; the gateway intersects them with the
+    // user's live entitlement.
+    let scope = user_info
+        .as_ref()
+        .map(|u| u.scopes.join(" "))
+        .unwrap_or_default();
+    match get_token_for_env(target_env_id, &scope, "").await {
+        Ok(token) => Ok(token),
+        Err(e) => {
+            tracing_debug(&format!(
+                "delegation for env {target_env_id} failed ({e}); using user token"
+            ));
+            Ok(user_token)
+        }
+    }
+}
+
 /// Minimal logging without a tracing dependency - prints to stderr if
 /// `SENTIN8_CLI_DEBUG` is set.
 fn tracing_debug(msg: &str) {

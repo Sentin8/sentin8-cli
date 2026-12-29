@@ -505,6 +505,12 @@ command run; enrollment merges fragments in memory before upserting
 
 ## 8. Invariants
 
+**Cross-env calls present a delegated token (hardening §3.23.4).** For a
+tenant `--env`, `call` and `do` present a delegated token minted for that
+env by the `cli-delegator` workload certificate (the Delegation Gateway
+runs the `may_act` env-access check); the platform env keeps the stored
+user token. A plain user token from env A can never reach env B.
+
 1. `db bootstrap` is the only platform-SQL applier and refuses
    re-initialization.
 2. No destructive command exists in the shipped CLI (dev reset is the
