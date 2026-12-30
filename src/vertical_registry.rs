@@ -2059,6 +2059,13 @@ pub async fn register_with_fragments(
         .await?;
     }
 
+    // Phase 2a-b - operator-chain convergence (CLI DESIGN.md §4.2a): the
+    // admin scopes recorded above are a NAME catalog only; the roles
+    // live in Auth's SYSTEM-env realm. Without the nesting edges the
+    // platform operator resolves no service-admin scope and every
+    // service-admin surface answers 403.
+    converge_operator_chain(&pool).await?;
+
     // Phase 2 - declared cross-schema grants (registration README §6 grant
     // convergence): applied AFTER all self-described SQL above, never inline
     // per-service. A declared grant may reference a table owned by a service
@@ -2811,6 +2818,164 @@ async fn replicate_registry_to_substrate(
     }
     println!("  Replicated {row_count} registry row(s) into the vertical substrate");
     Ok(())
+}
+
+/// Operator-chain convergence (CLI DESIGN.md §4.2a).
+///
+/// `sys.vertical_admin_scopes` is a NAME catalog only; the roles live in
+/// Auth's SYSTEM-env realm and are resolved for a user through
+/// `auth.role_nesting`. Without the `sentin8:sys:admin -> <role>` edge the
+/// platform operator resolves no runtime service-admin scope and every
+/// service-admin surface answers 403.
+///
+/// Semantics (idempotent - the enroll-repair path):
+/// - Every role the catalog names is upserted into the SYSTEM env realm
+///   with the UNION of its current permissions and the catalog scopes, so
+///   a seed-only scope (for example the captain policy pair) survives.
+/// - Operator-chain roles (`OPERATOR_CHAIN_ROLES`) keep their own
+///   permission set untouched - the platform-admin marker role is seeded
+///   with exactly `['sentin8:sys:admin']` and must stay that way.
+/// - Every non-operator role gets the nesting edge under the operator
+///   marker role in the SYSTEM realm ONLY. No tenant role is touched.
+/// - A role that is not yet present in a database (auth init never
+///   applied) is skipped with a warning rather than failing the enroll.
+pub(crate) async fn converge_operator_chain(pool: &sqlx::PgPool) -> anyhow::Result<()> {
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT DISTINCT role, scope FROM sys.vertical_admin_scopes ORDER BY role, scope",
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(|e| anyhow::anyhow!("operator-chain: admin scope catalog read: {e}"))?;
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let roles = group_admin_scopes(&rows);
+    let mut tx = pool.begin().await?;
+    // Same-connection RLS context (rule 2): the context is
+    // transaction-local, so every write runs on this one transaction.
+    sqlx::query("SELECT sentin8_set_tenant_context($1, '', 'm2m', 'sys:admin')")
+        .bind(sentin8::config::SYSTEM_ENV_ID)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| anyhow::anyhow!("operator-chain: tenant context: {e}"))?;
+    let parent_id: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM auth.roles WHERE env_id = $1 AND name = 'sentin8:sys:admin'",
+    )
+    .bind(sentin8::config::SYSTEM_ENV_ID)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|e| anyhow::anyhow!("operator-chain: operator marker lookup: {e}"))?;
+    let Some(parent_id) = parent_id else {
+        tx.rollback().await?;
+        println!(
+            "  WARNING: operator-chain: 'sentin8:sys:admin' not found in the SYSTEM realm - run auth init.sql first (skipped)"
+        );
+        return Ok(());
+    };
+    let mut upserted = 0usize;
+    let mut nested = 0usize;
+    for (role, scopes) in &roles {
+        if is_operator_chain_role(role) {
+            continue;
+        }
+        let existing: Option<Vec<String>> = sqlx::query_scalar(
+            "SELECT permissions FROM auth.roles WHERE env_id = $1 AND name = $2",
+        )
+        .bind(sentin8::config::SYSTEM_ENV_ID)
+        .bind(role)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|e| anyhow::anyhow!("operator-chain: role read '{role}': {e}"))?;
+        let permissions = merge_role_permissions(existing.unwrap_or_default(), scopes);
+        let child_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO auth.roles (id, env_id, name, permissions)
+               VALUES (gen_random_uuid(), $1, $2, $3)
+               ON CONFLICT (env_id, name) DO UPDATE
+                 SET permissions = EXCLUDED.permissions, updated_at = now()
+               RETURNING id"#,
+        )
+        .bind(sentin8::config::SYSTEM_ENV_ID)
+        .bind(role)
+        .bind(&permissions)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|e| anyhow::anyhow!("operator-chain: role upsert '{role}': {e}"))?;
+        upserted += 1;
+        let inserted: Option<i32> = sqlx::query_scalar(
+            r#"INSERT INTO auth.role_nesting (parent_role_id, child_role_id)
+               VALUES ($1, $2)
+               ON CONFLICT DO NOTHING
+               RETURNING 1"#,
+        )
+        .bind(parent_id)
+        .bind(child_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|e| anyhow::anyhow!("operator-chain: nesting '{role}': {e}"))?;
+        if inserted.is_some() {
+            nested += 1;
+        }
+    }
+    tx.commit().await?;
+    println!(
+        "  Operator chain: {upserted} role(s) converged, {nested} new nesting edge(s) under sentin8:sys:admin"
+    );
+    Ok(())
+}
+
+/// The operator-chain roles, mirrored from `sentin8-auth` role_boundary.
+/// Their own permission sets are seed-owned and never rewritten here.
+pub(crate) const OPERATOR_CHAIN_ROLES: &[&str] = &[
+    "sentin8:sys:admin",
+    "sentin8:org:sys:admin",
+    "sentin8:sys:policy:admin",
+];
+
+/// True when `role` is an operator-chain role (seed-owned permissions).
+pub(crate) fn is_operator_chain_role(role: &str) -> bool {
+    OPERATOR_CHAIN_ROLES.contains(&role)
+}
+
+/// Group `role -> scope` catalog rows into `role -> sorted unique scopes`.
+pub(crate) fn group_admin_scopes(rows: &[(String, String)]) -> Vec<(String, Vec<String>)> {
+    let mut grouped: Vec<(String, Vec<String>)> = Vec::new();
+    for (role, scope) in rows {
+        if role.is_empty() || scope.is_empty() {
+            continue;
+        }
+        match grouped.iter_mut().find(|(name, _)| name == role) {
+            Some((_, scopes)) => {
+                if !scopes.iter().any(|s| s == scope) {
+                    scopes.push(scope.clone());
+                }
+            }
+            None => grouped.push((role.clone(), vec![scope.clone()])),
+        }
+    }
+    grouped.sort_by(|a, b| a.0.cmp(&b.0));
+    for (_, scopes) in grouped.iter_mut() {
+        scopes.sort();
+    }
+    grouped
+}
+
+/// Union a role's existing permissions with the catalog scopes. An existing
+/// seed-only scope survives; a scope the catalog no longer names is dropped
+/// only if this pass owns it (every scope in `scopes` is kept, everything
+/// else stays as it was).
+pub(crate) fn merge_role_permissions(
+    existing: Vec<String>,
+    catalog_scopes: &[String],
+) -> Vec<String> {
+    let mut merged = existing;
+    for scope in catalog_scopes {
+        if !merged.iter().any(|s| s == scope) {
+            merged.push(scope.clone());
+        }
+    }
+    merged.sort();
+    merged.dedup();
+    merged
 }
 
 /// Phase 28 (): upsert declarative Shield policy sets from the
@@ -6295,6 +6460,83 @@ mod schedule_declaration_tests {
             "target_config": "not-json",
         }]);
         assert!(check_schedule_declarations(&bad).is_err());
+    }
+}
+
+#[cfg(test)]
+mod operator_chain_tests {
+    //! Operator-chain convergence (CLI DESIGN.md §4.2a).
+    //!
+    //! The enrollment catalog is the source of the service-admin roles;
+    //! the convergence groups its rows per role, keeps seed-owned
+    //! operator-chain roles out of the upsert, and unions permissions so a
+    //! seed-only scope survives a re-enroll.
+
+    use super::{group_admin_scopes, is_operator_chain_role, merge_role_permissions};
+
+    fn row(role: &str, scope: &str) -> (String, String) {
+        (role.to_string(), scope.to_string())
+    }
+
+    #[test]
+    fn rows_group_per_role_with_sorted_unique_scopes() {
+        let rows = vec![
+            row("sentin8:infer:admin", "sentin8:infer:model:write"),
+            row("sentin8:infer:admin", "sentin8:infer:model:read"),
+            row("sentin8:infer:admin", "sentin8:infer:model:read"),
+            row("sentin8:ai:admin", "sentin8:ai:responses:write"),
+        ];
+        let grouped = group_admin_scopes(&rows);
+        assert_eq!(grouped.len(), 2);
+        assert_eq!(grouped[0].0, "sentin8:ai:admin");
+        assert_eq!(grouped[1].0, "sentin8:infer:admin");
+        assert_eq!(
+            grouped[1].1,
+            vec![
+                "sentin8:infer:model:read".to_string(),
+                "sentin8:infer:model:write".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn blank_rows_are_skipped() {
+        let rows = vec![row("", "scope"), row("role", ""), row("role", "scope")];
+        assert_eq!(
+            group_admin_scopes(&rows),
+            vec![("role".to_string(), vec!["scope".to_string()])]
+        );
+    }
+
+    #[test]
+    fn the_operator_chain_roles_keep_their_own_permissions() {
+        assert!(is_operator_chain_role("sentin8:sys:admin"));
+        assert!(is_operator_chain_role("sentin8:org:sys:admin"));
+        assert!(is_operator_chain_role("sentin8:sys:policy:admin"));
+        assert!(!is_operator_chain_role("sentin8:infer:admin"));
+        assert!(!is_operator_chain_role("sentin8:captain:admin"));
+    }
+
+    #[test]
+    fn a_seed_only_scope_survives_the_union() {
+        let existing = vec![
+            "sentin8:captain:admin".to_string(),
+            "sentin8:captain:policy:read".to_string(),
+            "sentin8:captain:policy:write".to_string(),
+        ];
+        let merged = merge_role_permissions(existing, &["sentin8:captain:admin".to_string()]);
+        assert!(merged.contains(&"sentin8:captain:policy:read".to_string()));
+        assert!(merged.contains(&"sentin8:captain:policy:write".to_string()));
+        assert!(merged.contains(&"sentin8:captain:admin".to_string()));
+    }
+
+    #[test]
+    fn catalog_scopes_are_added_and_sorted_once() {
+        let merged = merge_role_permissions(
+            vec!["b".to_string(), "a".to_string(), "b".to_string()],
+            &["c".to_string()],
+        );
+        assert_eq!(merged, vec!["a", "b", "c"]);
     }
 }
 

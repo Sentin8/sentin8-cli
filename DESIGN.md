@@ -82,6 +82,7 @@ The CLI owns **no tables of its own**; it is the provisioning WRITER for:
 | Platform roles/schemas/grants | `platform.sql` (bootstrap, DO-block guarded) | converges (re-run safe) |
 | Vertical databases + schemas + RLS | `vertical init` from per-repo `sql/` | converge-on-apply |
 | `sentin8_vertical_services` + friends | `vertical enroll` | upsert per (vertical, service) |
+| SYSTEM-realm service-admin roles + operator-chain nesting | `vertical enroll` | role upsert + nesting edge, idempotent |
 | `cron.schedules` | `vertical enroll -section=schedules` | upsert idempotent (SDD §2.4) |
 | Valkey `captain:*` catalog keys | `vertical enroll` | upsert |
 | Operator device tokens | local credential store (user-scoped) | rotate on refresh |
@@ -258,6 +259,50 @@ flowchart TD
   self-registration contract every service rides); its `m2m_grants` declare
   `cli-producer` / `cli-delegator` / `sentin8-cli-tls`, so the CLI's
   workloads provision in the same pass. e2e fixtures seed nothing.
+
+### 4.2a operator-chain convergence - runtime service-admin roles
+
+Every service declares its admin scopes (`--print-registration
+--section=admin_scopes`); enroll records them in `sys.vertical_admin_scopes`.
+That registry is a NAME catalog only - the roles live in Sentin8:Auth's
+SYSTEM-env realm, and without the nesting edge below the platform operator
+(`sentin8:sys:admin`) never resolves a service-admin scope. The convergence
+closes that gap in the same enroll pass, per service:
+
+```mermaid
+flowchart TD
+    REG["sys.vertical_admin_scopes<br/>role -> scope rows"] --> GROUP["group by role<br/>(one permission set per role)"]
+    GROUP --> SKIP{"operator-chain role?<br/>sentin8:sys:admin | sentin8:org:sys:admin |<br/>sentin8:sys:policy:admin"}
+    SKIP -->|yes| KEEP["leave its own permissions<br/>untouched (marker preserved)"]
+    SKIP -->|no| UPSERT["upsert auth.roles(SYSTEM env)<br/>name = role, permissions = scopes"]
+    UPSERT --> NEST["insert auth.role_nesting<br/>sentin8:sys:admin -> role"]
+    KEEP --> EDGE{"nesting edge already present?"}
+    EDGE -->|no| NEST
+```
+
+- **Operator chain only.** The edge's parent is always the operator marker
+  role `sentin8:sys:admin` in the SYSTEM env realm. No tenant role
+  (`sentin8:org:owner`, `sentin8:org:admin`, `sentin8:env:admin`) ever gains
+  a service-admin scope from this pass - the operator-only boundary
+  (auth DESIGN §8 invariant 21) is unchanged.
+- **The marker role keeps its own permission set.** `sentin8:sys:admin` is
+  seeded with exactly `['sentin8:sys:admin']` (the `is_platform_admin`
+  marker); the pass never rewrites that role's permissions or the
+  `sentin8:sys:policy:admin` / `sentin8:org:sys:admin` seed sets. It only
+  adds nesting edges for the roles the registry names.
+- **The fleet-operator roles stay in the SYSTEM realm.** `sentin8:captain:admin`,
+  `sentin8:proxy:admin`, `sentin8:web:admin`, `sentin8:cli:admin` and
+  `sentin8:delegate` are created/nested only in the SYSTEM env realm; auth's
+  seed cleanup removes any tenant-realm copy, and this pass writes the same
+  target state.
+- **Idempotent + re-run safe.** A role upsert replaces its permission set
+  with the registry's union for that role name (`ON CONFLICT (env_id, name)`)
+  and the nesting insert is `ON CONFLICT DO NOTHING`, so `make enroll`
+  converges a drifted database and is a no-op on a converged one.
+- **Why enroll and not a service loop.** The CLI is the enrollment writer
+  (the same contract that writes `sys.vertical_admin_scopes` in the same
+  pass); auth owns the tables but exposes no enroll-time hook, and its
+  `init.sql` seed documents this exact enroll-owned edge.
 
 ### 4.3 per-key transport routing - instance ops reach the OWNING captain
 
@@ -546,11 +591,16 @@ user token. A plain user token from env A can never reach env B.
    `--env <uuid>`) from `fields` and uses it as the target before field
    parsing; no registry-declared service command has an `env` argument,
    so the reservation is unambiguous.
+9. Enrollment converges the operator chain: every runtime-registered
+   service-admin role is upserted into the SYSTEM env realm and nested
+   under `sentin8:sys:admin`; operator-chain roles keep their own
+   permission sets and no tenant role is nested with them.
 
 ## 9. Testing Strategy
 
 - Unit: enrollment fragment merging, schedule upsert SQL shapes,
-  transport resolution, bootstrap scout logic.
+  transport resolution, bootstrap scout logic, operator-chain role
+  grouping and nesting decision.
 - Integration (DB/Valkey-gated): bootstrap convergence on a fresh
   database; enroll upsert idempotency (run twice → same rows).
 - Deliberately NOT tested here: cloud provisioning modules, real device

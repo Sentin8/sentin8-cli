@@ -72,6 +72,7 @@ Results for a different environment are rejected.
 | One-time initialization | Platform SQL is applied as one converged unit (idempotent DO-blocks) - a re-run after a database-only restore heals drift instead of failing the fleet |
 | Bootstrap-if-needed | Enrolling and cold-booting automatically initialize the platform database first when it is empty (scout-gated) - the operator never runs `db bootstrap` by hand after a reset, and a bootstrapped platform makes the gate a no-op |
 | Composable enrollment | Each repo ships one `service-registration.json` + `catalog.json`; enroll merges fragments per vertical; re-running enroll converges to the same rows (idempotent) |
+| Operator-chain convergence | Enroll gives the platform operator every runtime-registered service-admin scope by upserting those roles into the SYSTEM realm and nesting them under the platform-admin role - no tenant role is widened |
 | Enrollment fails fast | A service is either provisioned or the run stops with a message naming it. Only one skip is legitimate - the binary is not built on this host - and that skip is reported with the expected build location while the service keeps its declared definition. An unbuilt binary is never confused with one that cannot answer |
 | Order-independent enrollment | Enrolling any set of services in any order converges completely: migrations apply in a retry loop (a service whose migration needs a sibling's table waits one round), registration rows land after all schemas exist, and a genuinely broken migration fails loudly naming the service - never a silent partial enroll |
 | Runtime command surfaces | Service subcommands live in the registry's call table - adding a command to a service needs no CLI release |
@@ -101,6 +102,10 @@ SSE/HTTP status streams from captain (upgrade/startup/shutdown progress).
 6. **Fleet mutations route through captain** - never direct process
    manipulation.
 7. **Secrets stay by-reference** - values never enter command output.
+8. **Enrollment closes the operator chain** - every service-admin role the
+   enrollment catalog names is resolvable by the platform operator after
+   enroll, while tenant roles never gain operator or service-admin
+   authority they were not provisioned with.
 
 ## 6. Target-User Roles & Use Cases
 
