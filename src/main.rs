@@ -651,6 +651,12 @@ async fn main() -> anyhow::Result<()> {
             env,
             fields,
         } => {
+            // `fields` is `allow_hyphen_values`, so a trailing `--env=<uuid>`
+            // is consumed there instead of by clap's `--env` flag. Lift it
+            // out before field parsing - otherwise the field passthrough
+            // carries an `env` body member and the command silently targets
+            // the default env (DESIGN.md §8 invariant 8).
+            let (env, fields) = take_env_arg(env, fields);
             let (field_args, path_args) = parse_field_args(&fields)?;
             commands::execute(
                 &command,
@@ -664,6 +670,50 @@ async fn main() -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+
+/// Lift `--env=<uuid>` / `--env <uuid>` out of the positional `fields`.
+///
+/// `fields` is declared `allow_hyphen_values` so `--key value` pairs reach
+/// the service untouched; the side effect is that clap hands a trailing
+/// `--env=<uuid>` to `fields` instead of the `--env` flag. Left there, the
+/// value becomes a body field AND the command targets the default env.
+/// The explicit flag value wins when both are present; no
+/// registry-declared service command declares an `env` argument, so the
+/// name is unambiguous.
+fn take_env_arg(
+    env: Option<String>,
+    fields: Vec<String>,
+) -> (Option<String>, Vec<String>) {
+    let mut target = env;
+    let mut rest = Vec::with_capacity(fields.len());
+    let mut i = 0;
+    while i < fields.len() {
+        let field = &fields[i];
+        if let Some(value) = field.strip_prefix("--env=") {
+            if target.is_none() {
+                target = Some(value.to_string());
+            }
+            i += 1;
+            continue;
+        }
+        if field == "--env" {
+            if let Some(value) = fields.get(i + 1) {
+                if target.is_none() {
+                    target = Some(value.clone());
+                }
+                i += 2;
+                continue;
+            }
+            // A bare trailing `--env` names no target - drop it rather than
+            // forwarding it as a body member.
+            i += 1;
+            continue;
+        }
+        rest.push(field.clone());
+        i += 1;
+    }
+    (target, rest)
 }
 
 /// Parse `--key=value` and `--key value` pairs from the command line into
@@ -700,4 +750,67 @@ fn parse_field_args(
         i += 1;
     }
     Ok((field_args, path_args))
+}
+
+#[cfg(test)]
+mod env_arg_tests {
+    use super::take_env_arg;
+
+    const ENV: &str = "a9ffdb2b-7bab-40f9-b243-22d32e4e4749";
+
+    /// A trailing `--env=<uuid>` (swallowed into `fields` by
+    /// `allow_hyphen_values`) becomes the target and leaves `fields`.
+    #[test]
+    fn trailing_env_equals_is_lifted_out() {
+        let fields: Vec<String> = vec![
+            "--scope=env".into(),
+            "--channel=email".into(),
+            format!("--env={ENV}"),
+        ];
+        let (env, rest) = take_env_arg(None, fields);
+        assert_eq!(env.as_deref(), Some(ENV));
+        assert_eq!(rest, vec!["--scope=env", "--channel=email"]);
+    }
+
+    /// The space-separated form `--env <uuid>` is lifted the same way.
+    #[test]
+    fn trailing_env_space_form_is_lifted_out() {
+        let fields: Vec<String> = vec![
+            "--scope=env".into(),
+            "--env".into(),
+            ENV.into(),
+            "--channel=email".into(),
+        ];
+        let (env, rest) = take_env_arg(None, fields);
+        assert_eq!(env.as_deref(), Some(ENV));
+        assert_eq!(rest, vec!["--scope=env", "--channel=email"]);
+    }
+
+    /// The explicit clap `--env` flag wins over a field-embedded copy.
+    #[test]
+    fn explicit_flag_wins_and_field_copy_is_dropped() {
+        let fields: Vec<String> = vec![format!("--env={ENV}"), "--scope=env".into()];
+        let (env, rest) = take_env_arg(Some("other".into()), fields);
+        assert_eq!(env.as_deref(), Some("other"));
+        assert_eq!(rest, vec!["--scope=env"]);
+    }
+
+    /// A bare trailing `--env` names no target and is dropped, never
+    /// forwarded as a body member.
+    #[test]
+    fn bare_trailing_env_is_dropped() {
+        let fields: Vec<String> = vec!["--scope=env".into(), "--env".into()];
+        let (env, rest) = take_env_arg(None, fields);
+        assert_eq!(env, None);
+        assert_eq!(rest, vec!["--scope=env"]);
+    }
+
+    /// Fields without an `--env` pass through unchanged, order preserved.
+    #[test]
+    fn fields_without_env_pass_through() {
+        let fields: Vec<String> = vec!["--id=x".into(), "--name=keep".into()];
+        let (env, rest) = take_env_arg(None, fields.clone());
+        assert_eq!(env, None);
+        assert_eq!(rest, fields);
+    }
 }

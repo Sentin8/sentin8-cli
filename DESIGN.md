@@ -524,6 +524,14 @@ user token. A plain user token from env A can never reach env B.
    domain literal and no stale persisted URL can outrank it.
 7. The persisted `sentin8_auth_url` is honoured only inside the
    configured fleet domain; `~/sentin8/config` never pins a fleet.
+8. `do` never swallows `--env` into its field arguments. `fields` is
+   declared `allow_hyphen_values` so `--key value` passes through to the
+   service, which also lets clap consume a trailing `--env=<uuid>` into
+   `fields` - the command then silently targets the default env instead
+   of the tenant the operator named. The parser strips `--env=<uuid>` (or
+   `--env <uuid>`) from `fields` and uses it as the target before field
+   parsing; no registry-declared service command has an `env` argument,
+   so the reservation is unambiguous.
 
 ## 9. Testing Strategy
 
