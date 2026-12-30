@@ -987,13 +987,22 @@ async fn start_captain_server(
         let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
         format!("{home}/.sentin8/acme")
     });
-    // the acme data dir is per-PQ-mode (`{base}/{pq_mode}`) - the
-    // SDK's `acme_data_dir_mode` resolves the ACTIVE mode dir so the CA
-    // path always matches the mode the acme service itself reads.
-    let root_ca = format!(
-        "{}/ca/root-ca.crt",
-        sentin8::config::acme_data_dir_mode(&acme_dir)
+    // Prefer the published combined CA bundle (PQ + edge chains, DESIGN
+    // §4.1d) so an in-fleet client trusts a leaf of either family. Fall
+    // back to the PQ store root (the internal plane) when the bundle has
+    // not been published yet.
+    let bundle = format!(
+        "{}/acme-ca/root-ca.crt",
+        sentin8::config::secrets_dir()
     );
+    let root_ca = if std::path::Path::new(&bundle).is_file() {
+        bundle
+    } else {
+        format!(
+            "{}/ca/root-ca.crt",
+            sentin8::config::acme_data_dir_mode(&acme_dir)
+        )
+    };
     if std::env::var("SENTIN8_TLS_CA_PEM").is_err() {
         cmd.env("SENTIN8_TLS_CA_PEM", &root_ca);
     }
