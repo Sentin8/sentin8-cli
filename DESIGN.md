@@ -454,6 +454,20 @@ namespace.
   stale-list class): `make enroll` derives its fragment list from the
   repos carrying `service-registration.json`, and any new service
   enrolls correctly regardless of sort position.
+- **The vertical substrate's GRANT loop runs AFTER the roles exist (the
+  ordering defect)**: `VERTICAL_SUBSTRATE_SQL` creates the vertical DB's
+  local Shield substrate and grants every `*_service` role `USAGE ON SCHEMA
+  sys` + `SELECT, INSERT, UPDATE ON sys.policy_sets` (the per-env template
+  seed the runtime performs fail-closed on its first request). Its grant loop
+  is a `pg_roles` scan, and the substrate was applied at the database step
+  BEFORE phase 1 creates the service roles - so on a FRESH bootstrap the loop
+  granted nobody: the chain8 roles had no `USAGE ON SCHEMA sys`, the Shield
+  template seed answered `permission denied for schema sys`, and a fresh
+  tenant's first read was denied "forbidden by policy". `enroll` (phase 1.7)
+  and `vertical init` both RE-APPLY the idempotent substrate after the roles
+  exist, so the grants converge on a fresh database and on one created before
+  this fix (observed live 2026-12-30: a chain8 re-enroll restored the four
+  roles' grants that had never landed).
 - **Role search_path is a VALUE check, never a row check (the inverted
   guard defect)**: enroll fills a fresh service role's `search_path`
   (`ALTER ROLE … SET search_path = {leaf}, {vertical}, public`) only when

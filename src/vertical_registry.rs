@@ -799,6 +799,25 @@ pub async fn init_vertical(path: &str) -> anyhow::Result<()> {
         total_applied, registry.vertical
     );
 
+    // Substrate GRANT convergence (the roles exist now): the local substrate
+    // was applied above BEFORE the service roles were created, so its
+    // `pg_roles LIKE '%_service'` grant loop saw no roles on a fresh
+    // bootstrap - the service roles then had no `USAGE ON SCHEMA sys` and
+    // the Shield template seed failed `permission denied for schema sys`
+    // (a fresh tenant's first read denied fail-closed). Re-apply the
+    // idempotent substrate after every role exists (mirrors enroll's
+    // Phase 1.7).
+    if registry.vertical != "sentin8" {
+        sqlx::raw_sql(VERTICAL_SUBSTRATE_SQL)
+            .execute(&pool)
+            .await
+            .map_err(|e| anyhow::anyhow!("vertical substrate grant convergence: {e}"))?;
+        println!(
+            "  converged the local substrate grants for every service role in \"{}\"",
+            registry.vertical
+        );
+    }
+
     // Phase 28 + seed declarative Shield policy sets
     // into `policy_sets` (design/sentin8-policy-technical-design.md §3.2)
     // and ReBAC relation tuples into `policy_relations` (§3.1c).
@@ -1990,6 +2009,30 @@ pub async fn register_with_fragments(
         if converged > 0 {
             println!("  Converged {converged} role search_path(s) to live schemas");
         }
+    }
+
+    // Phase 1.7 - substrate GRANT convergence (the roles exist now).
+    //
+    // `VERTICAL_SUBSTRATE_SQL` is applied early (before this loop, at the
+    // database step) and its grant loop is a `pg_roles` scan
+    // (`rolname LIKE '%_service'`): on a FRESH bootstrap the service roles
+    // are created later in step a2, so the loop granted nothing - every
+    // chain8 role ended up without `USAGE ON SCHEMA sys`, the Shield
+    // template seed (`INSERT INTO sys.policy_sets ...`) answered
+    // `permission denied for schema sys`, and a fresh tenant's first read
+    // was denied fail-closed ("forbidden by policy"). Re-apply the
+    // substrate here, after every role exists: it is idempotent
+    // (`CREATE TABLE IF NOT EXISTS` + `DROP POLICY IF EXISTS`), so this is
+    // pure convergence for a fresh or a repaired database.
+    if registry.vertical != "sentin8" {
+        sqlx::raw_sql(VERTICAL_SUBSTRATE_SQL)
+            .execute(&vertical_pool)
+            .await
+            .map_err(|e| anyhow::anyhow!("vertical substrate grant convergence: {e}"))?;
+        println!(
+            "  converged the local substrate grants for every service role in \"{}\"",
+            registry.vertical
+        );
     }
 
     // Phase 2a - REGISTER every collected service now that SQL has
