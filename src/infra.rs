@@ -73,13 +73,12 @@ fn pq_mode_line() -> String {
     let raw = std::env::var("SENTIN8_TLS_PQ_MODE").unwrap_or_default();
     let mode = sentin8::config::pq_mode();
     let note = match mode.as_str() {
-        "classical" => "TLS 1.2/1.3, RSA/ECDSA certificates",
         "hybrid" => "X25519MLKEM768 with a classical fallback",
         "exclusive" => "PQ-only handshakes",
         _ => "",
     };
     if raw.trim().is_empty() {
-        format!("{mode}  (UNSET - the compiled default)  [{note}]")
+        format!("{mode}  (UNSET - the plane default)  [{note}]")
     } else {
         format!("{mode}  [{note}]")
     }
